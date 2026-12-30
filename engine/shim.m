@@ -1,7 +1,9 @@
 #import <Metal/Metal.h>
 #include <stdint.h>
+#include <sys/mman.h>
 
 enum { MAX_SLOTS = 9, MAX_ARGS = 16, HOST_PAGE = 16384 };
+static const uint64_t ARENA_ADDRESS_SPACE = 1ull << 36;
 
 typedef struct {
     uint32_t pipeline;
@@ -28,11 +30,16 @@ static const unsigned char SHADER_SOURCE[] = {
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
     id<MTLBuffer> weights;
+    uint8_t *memory;
     id<MTLBuffer> arena;
     NSArray<id<MTLComputePipelineState>> *pipelines;
 }
 @end
 @implementation KBEngine
+- (void)dealloc {
+    arena = nil;
+    if (memory) munmap(memory, ARENA_ADDRESS_SPACE);
+}
 @end
 
 static KBEngine *engine_of(uint64_t handle) {
@@ -56,6 +63,9 @@ int32_t kb_open(const uint8_t *mapped, size_t bytes, uint64_t *handle, uint8_t *
         if ((uintptr_t)mapped % HOST_PAGE || bytes % HOST_PAGE) return report(@"the weights are not page-aligned mapped memory", nil, message, capacity);
         e->weights = [e->device newBufferWithBytesNoCopy:(void *)mapped length:bytes options:MTLResourceStorageModeShared deallocator:nil];
         if (!e->weights) return report(@"Metal could not wrap the mapped weights", nil, message, capacity);
+        void *memory = mmap(NULL, ARENA_ADDRESS_SPACE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+        if (memory == MAP_FAILED) return report(@"macOS did not grant address space for the working memory", nil, message, capacity);
+        e->memory = memory;
         e->queue = [e->device newCommandQueue];
         MTLCompileOptions *options = [MTLCompileOptions new];
         options.languageVersion = MTLLanguageVersion4_0;
@@ -96,16 +106,19 @@ int32_t kb_pipelines(uint64_t handle, const uint8_t *names, size_t names_bytes, 
     }
 }
 
-int32_t kb_reserve(uint64_t handle, uint64_t bytes, uint64_t kept_bytes, uint8_t *message, size_t capacity) {
+int32_t kb_reserve(uint64_t handle, uint64_t bytes, uint8_t *message, size_t capacity) {
     @autoreleasepool {
         KBEngine *e = engine_of(handle);
         if (e->arena.length >= bytes) return 0;
-        id<MTLBuffer> larger = [e->device newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (!larger) return report([NSString stringWithFormat:@"Metal could not allocate %llu bytes", bytes], nil, message, capacity);
-        if (kept_bytes) memcpy(larger.contents, e->arena.contents, kept_bytes);
-        e->arena = larger;
+        uint64_t pages = (bytes + HOST_PAGE - 1) / HOST_PAGE * HOST_PAGE;
+        e->arena = pages > ARENA_ADDRESS_SPACE ? nil : [e->device newBufferWithBytesNoCopy:e->memory length:pages options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked deallocator:nil];
+        if (!e->arena) return report([NSString stringWithFormat:@"Metal could not allocate %llu bytes", bytes], nil, message, capacity);
         return 0;
     }
+}
+
+uint64_t kb_arena_bytes(uint64_t handle) {
+    return engine_of(handle)->arena.length;
 }
 
 void kb_write(uint64_t handle, uint64_t offset, const uint32_t *from, size_t words) {

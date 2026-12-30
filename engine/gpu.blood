@@ -21,7 +21,8 @@ pub struct Dispatch {
 pub extern service Shim {
     fn open(mapped: [u8], mut handle: u64, mut message: [u8]) -> i32 = "kb_open"
     fn pipelines(handle: u64, names: [u8], mut message: [u8]) -> i32 = "kb_pipelines"
-    fn reserve(handle: u64, bytes: u64, kept_bytes: u64, mut message: [u8]) -> i32 = "kb_reserve"
+    fn reserve(handle: u64, bytes: u64, mut message: [u8]) -> i32 = "kb_reserve"
+    fn arena_bytes(handle: u64) -> u64 = "kb_arena_bytes"
     fn write(handle: u64, offset: u64, from: [u32]) = "kb_write"
     fn read(handle: u64, offset: u64, mut to: [f32]) = "kb_read"
     fn run(handle: u64, list: [Dispatch], mut message: [u8]) -> i32 = "kb_run"
@@ -47,9 +48,9 @@ pub fn open(mapped: [u8], kernels: str) -> u64 needs { Shim } fails { kokoro_eng
     handle
 }
 
-pub fn reserve(handle: u64, bytes: u64, kept_bytes: u64) needs { Shim } fails { kokoro_engine.Error } {
+pub fn reserve(handle: u64, bytes: u64) needs { Shim } fails { kokoro_engine.Error } {
     let message = message_buffer()
-    checked(Shim.reserve(handle, bytes, kept_bytes, mut message), message)?
+    checked(Shim.reserve(handle, bytes, mut message), message)?
 }
 
 pub fn write(handle: u64, offset: u64, words: [u32]) needs { Shim } {

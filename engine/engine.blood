@@ -27,7 +27,7 @@ const MOST_FRAMES_PER_TOKEN: u64 = 8
 const MOST_FRAMES: u64 = MAX_TOKENS * MOST_FRAMES_PER_TOKEN
 const DURATION_BINS: u64 = 50
 const TOKEN_ROWS_PER_BATCH: u64 = 2048
-const FRAMES_PER_BATCH: u64 = 600
+const FRAMES_PER_BATCH: u64 = 500
 
 pub struct Utterance {
     pub tokens: Vec<u32>
@@ -65,6 +65,10 @@ pub fn Engine.close(move e: Engine) needs { kokoro_engine.gpu.Shim } {
     let Engine { map, handle, .. } = move e
     kokoro_engine.gpu.close(handle)
     discard_map(move map)
+}
+
+pub fn Engine.arena_bytes(e: Engine) -> u64 needs { kokoro_engine.gpu.Shim } {
+    kokoro_engine.gpu.Shim.arena_bytes(e.handle)
 }
 
 pub fn Engine.verify_data(e: Engine) fails { Error } {
@@ -121,8 +125,8 @@ priv fn check_samples(samples: [f32]) fails { Error } {
     }
 }
 
-priv fn Engine.execute(e: Engine, p: Plan, kept_bytes: u64) needs { kokoro_engine.gpu.Shim } fails { Error } {
-    kokoro_engine.gpu.reserve(e.handle, p.top, kept_bytes)?
+priv fn Engine.execute(e: Engine, p: Plan) needs { kokoro_engine.gpu.Shim } fails { Error } {
+    kokoro_engine.gpu.reserve(e.handle, p.top)?
     for u in p.uploads {
         kokoro_engine.gpu.write(e.handle, u.offset, u.words)
     }
@@ -155,7 +159,7 @@ pub fn Engine.synthesize(e: Engine, voice: Voice, batch: [Utterance]) -> Vec<Spe
 priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out: Vec<Speech>) needs { kokoro_engine.gpu.Shim } fails { Error } {
     let file = e.map.view_of()
     let (plan, layout, kept) = plan_durations(e.entries, file, voice.entry, group)?
-    e.execute(plan, 0)?
+    e.execute(plan)?
     let durations: Vec<Vec<u32>> = []
     let frames: Vec<u64> = []
     for i in 0..group.len() {
@@ -173,7 +177,7 @@ priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out:
         let end = end_within(frames, start, FRAMES_PER_BATCH)
         let chosen = durations.slice(start, end)
         let spoken = plan_audio(e.entries, file, voice.entry, kept, layout.starts.slice(start, end), [u.style_row for u in group[start..end]], chosen)?
-        e.execute(spoken.plan, kept.bytes)?
+        e.execute(spoken.plan)?
         for i in 0..end - start {
             let first = spoken.layout.starts[i] * SAMPLES_PER_FRAME
             let samples = kokoro_engine.gpu.read(e.handle, spoken.audio.offset + first * 4, frames[start + i] * SAMPLES_PER_FRAME)

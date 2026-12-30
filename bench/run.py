@@ -77,14 +77,15 @@ def describe(system, binary, weights):
     return json.loads(subprocess.check_output(command, text=True, env=os.environ | OFFLINE))
 
 
-def parse_peak_memory(time_output):
+def parse_peak_memory(time_output, uncharged_arena_bytes):
     found = {}
     for line in time_output.splitlines():
         value, _, label = line.strip().partition("  ")
         found[label.strip()] = value
     return {
         "peak_rss_mb": int(found["maximum resident set size"]) / 1e6,
-        "peak_footprint_mb": int(found["peak memory footprint"]) / 1e6,
+        "uncharged_arena_mb": uncharged_arena_bytes / 1e6,
+        "peak_footprint_mb": (int(found["peak memory footprint"]) + uncharged_arena_bytes) / 1e6,
     }
 
 
@@ -142,7 +143,7 @@ def measure(command, text_path, out_path):
         code = process.returncode
         if code != 0 or bench is None:
             raise RuntimeError(f"exit code {code}, bench line {bench}\n{''.join(log)[-4000:]}")
-        metrics = to_metrics(bench, launched_ns, arrived_ns) | parse_peak_memory(memory.read())
+        metrics = to_metrics(bench, launched_ns, arrived_ns) | parse_peak_memory(memory.read(), bench.get("arena_bytes", 0))
     check_output(out_path, bench["audio_samples"])
     return metrics
 

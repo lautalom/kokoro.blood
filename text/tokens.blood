@@ -424,7 +424,8 @@ priv fn say_address(mut speech: Speech, text: [u8]) {
     }
 }
 
-priv fn is_address(text: [u8]) -> bool {
+priv fn is_address(rest: [u8]) -> bool {
+    let text = rest[0..std.num.min(rest.len(), LONGEST_ADDRESS)]
     std.bytes.find(text, 0, text.len(), "://") < text.len() || starts_with(text, "www.") || (has_byte(text, '@') && has_byte(text, '.'))
 }
 

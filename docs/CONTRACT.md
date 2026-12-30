@@ -20,6 +20,7 @@ Fixed before parallel work starts. A worker that needs to change something here 
 |---|---|---|---|---|
 | `text/` | `kokoro_text` | text worker | none | `[]` |
 | `engine/` | `kokoro_engine` | engine worker | only here | `[]` |
+| `speaker/` | `kokoro_speaker` | integration | sound output only | `[]` |
 | `app/` | `kokoro` (binary `kokoro.blood`) | integration | none | `[.Fs, .Stdio, .Env, .Clock]` at most |
 | `tools/lexicon.py` | - | text worker | | |
 | `tools/export_weights.py`, `tools/reference.py` | - | engine worker | | |
@@ -81,6 +82,7 @@ One JSON object on stderr, after the output is complete. All values are integers
 | `synth_first_ns` | text in hand to last samples, first pass, no warm-up; includes text processing |
 | `synth_repeat_ns` | the same work done again in the same process |
 | `audio_samples` | samples produced by one pass |
+| `arena_bytes` | optional: GPU working memory that macOS leaves out of the process footprint; the harness adds it to the peak footprint |
 
 The harness subtracts `report_ns` from the arrival time it sees outside and adds the gap to `ready_ns` and `first_audio_ns`, so exec and dyld time counts. Every system reports both passes; output files come from the first.
 

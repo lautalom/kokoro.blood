@@ -105,6 +105,11 @@ class Runner(unittest.TestCase):
         self.assertEqual(metrics["first_audio_ms"], 35)
         self.assertEqual((metrics["rtf"], metrics["rtf_first"], metrics["x_realtime"]), (0.01, 0.02, 100))
 
+    def test_memory_only_the_gpu_touched_is_added_to_the_footprint(self):
+        reported = "  1000000  maximum resident set size\n  2000000  peak memory footprint\n"
+        memory = run.parse_peak_memory(reported, uncharged_arena_bytes=5_000_000)
+        self.assertEqual((memory["peak_rss_mb"], memory["uncharged_arena_mb"], memory["peak_footprint_mb"]), (1, 5, 7))
+
     def test_missing_or_impossible_bench_fields_fail(self):
         for name in run.BENCH_FIELDS:
             for bad in ({name: None}, {name: 0}, {name: 1.5}):

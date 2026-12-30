@@ -41,8 +41,7 @@ jobs:
 
       - name: Build, and check the tag, the size and the network access
         run: |
-          mkdir -p build
-          blood build kokoro.main -o build/kokoro.blood
+          tools/build.sh
           test "$(build/kokoro.blood --version)" = "kokoro.blood ${GITHUB_REF_NAME#v}"
           test "$(stat -f %z build/kokoro.blood)" -lt 1000000
           tools/check_no_network.sh --without-speaking build/kokoro.blood

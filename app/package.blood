@@ -4,6 +4,7 @@ Package {
     caps: [.Fs, .Stdio, .Env]
     deps: [
         Dep { name: "kokoro_engine", source: .Path { path: "../engine" }, allow_ffi: true },
+        Dep { name: "kokoro_speaker", source: .Path { path: "../speaker" }, allow_ffi: true },
         Dep { name: "kokoro_text", source: .Path { path: "../text" } },
     ]
 }

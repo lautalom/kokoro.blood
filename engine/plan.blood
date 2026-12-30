@@ -69,7 +69,7 @@ pub fn round_up(n: u64, unit: u64) -> u64 {
 }
 
 pub fn Plan.above(kept_bytes: u64) -> Plan {
-    Plan { list: [], uploads: [], top: kept_bytes, free: [], read_since_barrier: [], written_since_barrier: [] }
+    Plan { list: [], uploads: [], top: kept_bytes, free: [Range { base: kept_bytes, end: std.u64.MAX }], read_since_barrier: [], written_since_barrier: [] }
 }
 
 pub fn Slot.of_weights(offset: u64) -> Slot {
@@ -82,19 +82,22 @@ pub fn Slot.skip_bytes(s: Slot, bytes: u64) -> Slot {
 
 pub fn Plan.bytes(mut p: Plan, payload: u64) -> Slot {
     let need = GUARD_BYTES_FOR_TAPS_BEFORE_ROW_ZERO + round_up(payload, ALIGN)
+    let tightest: u64 = 0
+    let tightest_size = std.u64.MAX
     for i in 0..p.free.len() {
-        let hole = p.free[i]
-        if hole.end - hole.base >= need {
-            if hole.end - hole.base == need {
-                let _ = try p.free.swap_remove(i)
-            } else {
-                p.free[i].base = hole.base + need
-            }
-            return slot_at(hole.base, need)
+        let size = p.free[i].end - p.free[i].base
+        if size >= need && size <= tightest_size {
+            tightest = i
+            tightest_size = size
         }
     }
-    let base = p.top
-    p.top = base + need
+    let base = p.free[tightest].base
+    if tightest_size == need {
+        let _ = try p.free.swap_remove(tightest)
+    } else {
+        p.free[tightest].base = base + need
+    }
+    p.top = std.num.max(p.top, base + need)
     slot_at(base, need)
 }
 

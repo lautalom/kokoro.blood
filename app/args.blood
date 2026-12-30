@@ -1,7 +1,7 @@
 namespace kokoro
 
 const VERSION: str = "0.1.0"
-const USAGE: str = "usage: kokoro.blood --model weights.bin --voice NAME --in text.txt --out out.wav [--stream] [--bench] [--verify-weights] | --help | --version"
+const USAGE: str = "usage: kokoro.blood --model weights.bin --voice NAME --in text.txt (--out out.wav [--stream] | --play) [--bench] [--verify-weights] | --help | --version"
 
 pub struct Usage { pub why: str }
 
@@ -11,6 +11,7 @@ struct Job {
     text: str
     out: str
     is_streamed: bool
+    is_played: bool
     is_bench: bool
     verifies_weights: bool
 }
@@ -34,7 +35,7 @@ priv fn value_after(args: [str], flag: u64) -> str fails { Usage } {
 }
 
 priv fn parse(args: [str]) -> Job fails { Usage } {
-    let job = Job { model: "", voice: "", text: "", out: "", is_streamed: false, is_bench: false, verifies_weights: false }
+    let job = Job { model: "", voice: "", text: "", out: "", is_streamed: false, is_played: false, is_bench: false, verifies_weights: false }
     let at: u64 = 0
     while at < args.len() {
         let takes_value = true
@@ -48,6 +49,7 @@ priv fn parse(args: [str]) -> Job fails { Usage } {
         if !takes_value {
             match args[at] {
                 "--stream" => { job.is_streamed = true }
+                "--play" => { job.is_played = true }
                 "--bench" => { job.is_bench = true }
                 "--verify-weights" => { job.verifies_weights = true }
                 _ => fail Usage { why: "unknown argument ${args[at]}" }
@@ -55,14 +57,17 @@ priv fn parse(args: [str]) -> Job fails { Usage } {
         }
         at += if takes_value { 2 } else { 1 }
     }
+    if job.is_played && job.out.len() > 0 {
+        fail Usage { why: "--play and --out are two ways to deliver the speech, give one" }
+    }
     let missing = if job.model.len() == 0 {
         "--model"
     } else if job.voice.len() == 0 {
         "--voice"
     } else if job.text.len() == 0 {
         "--in"
-    } else if job.out.len() == 0 {
-        "--out"
+    } else if job.out.len() == 0 && !job.is_played {
+        "--out or --play"
     } else {
         return job
     }

@@ -11,10 +11,10 @@ On an Apple M6 it reads a five-minute chapter at 215 times real time, and the fi
 Needs a Mac with an M1 or newer and macOS 26 or newer, for Metal 4. Virtual machines do not offer it. The weights are a separate 173 MB download.
 
 ```sh
+mkdir kokoro.blood && cd kokoro.blood
 curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v0.1.0/kokoro.blood-0.1.0-macos-arm64.tar.gz | tar xz
 curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin
-echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --out hello.wav
-afplay hello.wav
+echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --play
 ```
 
 The first launch takes about half a second longer, because macOS checks the binary and compiles its shaders.
@@ -24,10 +24,11 @@ It has only been run on an M6. Apple lists the GPU features it uses for every M-
 ## Use
 
 ```
-kokoro.blood --model weights.bin --voice NAME --in text.txt --out out.wav [--stream] [--bench] [--verify-weights]
+kokoro.blood --model weights.bin --voice NAME --in text.txt (--out out.wav [--stream] | --play) [--bench] [--verify-weights]
 ```
 
-- Text in, 24 kHz mono 16-bit WAV out. American English only.
+- Text or Markdown in, 24 kHz mono 16-bit WAV out. American English only.
+- `--play` speaks through the Mac's sound output. It stays a few seconds ahead of the speech and then rests, so a long book needs no more memory than a chapter.
 - `--in /dev/stdin` and `--out /dev/stdout` work with pipes.
 - `--stream` writes the first sentence as soon as it is ready, then the rest in order.
 - `--verify-weights` checks every tensor's checksum. The file's structure and index are always checked.
@@ -39,7 +40,7 @@ Known limits: names missing from the dictionary are guessed by rule and can be w
 
 ## No network
 
-Each Blood package lists what it may touch. The app gets files, standard input and output, and the environment. The text and engine packages get nothing. A package that uses the network without declaring it does not compile. The compiler cannot see inside the one native file, `engine/shim.m`, so `tools/check_no_network.sh` checks the finished binary: no socket, DNS, TLS or URL symbols, and it speaks with all network access denied. CI runs everything but the speaking on every change, because its virtual Macs have no Metal 4.
+Each Blood package lists what it may touch. The app gets files, standard input and output, and the environment. The text, engine and speaker packages get nothing. A package that uses the network without declaring it does not compile. The compiler cannot see inside the two native files, `engine/shim.m` for Metal and `speaker/shim.c` for sound, so `tools/check_no_network.sh` checks the finished binary: no socket, DNS, TLS or URL symbols, and it speaks with all network access denied. CI runs everything but the speaking on every change, because its virtual Macs have no Metal 4.
 
 ## Build
 
@@ -47,7 +48,7 @@ Needs Blood 0.0.26 and the Xcode Command Line Tools. Full Xcode is not needed.
 
 ```
 blood check && blood test
-mkdir -p build && blood build kokoro.main -o build/kokoro.blood
+tools/build.sh
 KOKORO_WEIGHTS=weights.bin tools/check_no_network.sh build/kokoro.blood
 ```
 
@@ -73,7 +74,8 @@ $DEV/venv-torch/bin/python tools/export_weights.py
 | Path | What it is |
 |---|---|
 | `text/` | normalization, sentence splitting and pronunciation, pure Blood |
-| `engine/` | the model in Blood, plus the Metal kernels and the only native code (`shim.m`) |
+| `engine/` | the model in Blood, plus the Metal kernels and their native code (`shim.m`) |
+| `speaker/` | plays samples through the Mac's sound output (`shim.c`) |
 | `app/` | command line and WAV output |
 | `tools/` | weight exporter, PyTorch reference, no-network check |
 | `bench/` | benchmark harness and audio checks |

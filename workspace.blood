@@ -1,4 +1,4 @@
 Workspace {
-    members: ["engine", "text", "text/dev", "app"]
+    members: ["engine", "text", "text/dev", "speaker", "app"]
     toolchain: "0.0.26"
 }

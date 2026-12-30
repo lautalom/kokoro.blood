@@ -1,0 +1,32 @@
+namespace kokoro
+
+pub linear enum Sink {
+    File(Output)
+    Speakers(kokoro_speaker.Speaker)
+}
+
+pub fn Sink.start(sink: Sink, header: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if sink is .File(out) {
+        out.start(header)?
+    }
+}
+
+pub fn Sink.append(sink: Sink, pcm: [u8]) needs { std.sys.Fs, kokoro_speaker.Device } fails { std.sys.IoError, kokoro_speaker.NoSound } {
+    match sink {
+        .File(out) => out.append(pcm)?
+        .Speakers(speaker) => speaker.play(pcm)?
+    }
+}
+
+pub fn Sink.fix_sizes(sink: Sink, pcm_bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if sink is .File(out) {
+        out.fix_sizes(pcm_bytes)?
+    }
+}
+
+pub fn Sink.finish(move sink: Sink) needs { std.sys.Fs, kokoro_speaker.Device } fails { std.sys.IoError, kokoro_speaker.NoSound } {
+    match move sink {
+        .File(out) => out.close()?
+        .Speakers(speaker) => speaker.finish()?
+    }
+}

@@ -480,7 +480,7 @@ priv fn Graph.curve(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>
     (values, down)
 }
 
-priv fn Graph.snake_block(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, input: Table, mut style: Style) -> Table fails { Error } {
+priv fn Graph.snake_block(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, input: Table, keeps_input: bool, mut style: Style) -> Table fails { Error } {
     let x = input
     for i in 0..3 {
         let half_kernel = ((entry(entries, "$name.$i.conv1.w")?.dims[0] - 1) / 2).to_i32()
@@ -492,7 +492,7 @@ priv fn Graph.snake_block(mut g: Graph, entries: Map<str, kokoro_engine.weights.
         let taps = Taps { first: half_kernel, residual: .Some(x.slot), ..g.at(z) }
         let next = if i < 2 { g.linear_measured(entries, "$name.$i.conv2", z, taps)? } else { g.linear(entries, "$name.$i.conv2", z, taps)? }
         g.drop(z)
-        if i > 0 { g.drop(x) }
+        if i > 0 || !keeps_input { g.drop(x) }
         x = next
     }
     x
@@ -501,9 +501,9 @@ priv fn Graph.snake_block(mut g: Graph, entries: Map<str, kokoro_engine.weights.
 priv fn Graph.three_kernels(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, first: u64, input: Table, mut style: Style, leak: f32) -> Table fails { Error } {
     let shared = g.summarize(MEASURE + 1, input.slot, input)
     let x = Table { moments: .Some(shared), ..input }
-    let a = g.snake_block(entries, "gen.res$first", x, mut style)?
-    let b = g.snake_block(entries, "gen.res${first + 1}", x, mut style)?
-    let c = g.snake_block(entries, "gen.res${first + 2}", x, mut style)?
+    let a = g.snake_block(entries, "gen.res$first", x, true, mut style)?
+    let b = g.snake_block(entries, "gen.res${first + 1}", x, true, mut style)?
+    let c = g.snake_block(entries, "gen.res${first + 2}", x, false, mut style)?
     let out = g.table(x.width, x.scale, x.extra, NARROW)
     let slots: [Slot; 6] = [a.slot, b.slot, c.slot, g.layout.spans, g.layout.owner, out.slot]
     let args: [u32; 4] = [x.width.to_u32(), x.scale.to_u32(), x.extra.to_u32(), leak.to_bits()]
@@ -515,7 +515,6 @@ priv fn Graph.three_kernels(mut g: Graph, entries: Map<str, kokoro_engine.weight
     g.drop(a)
     g.drop(b)
     g.drop(c)
-    g.plan.release(shared)
     out
 }
 
@@ -544,8 +543,7 @@ priv fn Graph.generator(mut g: Graph, entries: Map<str, kokoro_engine.weights.En
     g.plan.run(LEAKY, leaked, soften_args, .{ size: (x.width / 4, g.layout.rows * x.scale), group: (BLOCK, 8), counts_threads: true })
 
     let coarse_in = g.linear(entries, "gen.noise0", spectrum, Taps { in_shift: -3 * SPECTRUM_WIDTH.to_i32(), rows: g.layout.rows * 20, scale: 20, flags: HAS_BIAS })?
-    let coarse_noise = g.snake_block(entries, "gen.noise_res0", coarse_in, mut style)?
-    g.drop(coarse_in)
+    let coarse_noise = g.snake_block(entries, "gen.noise_res0", coarse_in, false, mut style)?
     let coarse_rows = round_up(g.layout.rows * 2, BLOCK) * 10
     let coarse = Table { slot: g.plan.table(coarse_rows, 256 * NARROW), width: 256, scale: 20, extra: 0, item: NARROW }
     g.matmul_into(entries, "gen.up0", softened.slot, coarse.slot, NARROW, Taps {
@@ -558,12 +556,10 @@ priv fn Graph.generator(mut g: Graph, entries: Map<str, kokoro_engine.weights.En
     g.drop(softened)
     g.drop(coarse_noise)
     let mixed = g.three_kernels(entries, 0, coarse, mut style, GENERATOR_LEAK)?
-    g.drop(coarse)
 
     let fine_in = g.linear(entries, "gen.noise1", spectrum, Taps { rows: g.layout.rows * 120 + 1, scale: 120, extra: 1, flags: HAS_BIAS })?
     g.drop(spectrum)
-    let fine_noise = g.snake_block(entries, "gen.noise_res1", fine_in, mut style)?
-    g.drop(fine_in)
+    let fine_noise = g.snake_block(entries, "gen.noise_res1", fine_in, false, mut style)?
     let raised = g.table(128, 120, 1, NARROW)
     g.matmul_into(entries, "gen.up1", mixed.slot, raised.slot, NARROW, Taps { first: 1, out_shift: -3 * 128, rows: g.layout.rows * 20, flags: HAS_BIAS })?
     g.drop(mixed)
@@ -574,7 +570,6 @@ priv fn Graph.generator(mut g: Graph, entries: Map<str, kokoro_engine.weights.En
     g.drop(raised)
     g.drop(fine_noise)
     let last = g.three_kernels(entries, 3, fine, mut style, LAST_LEAK)?
-    g.drop(fine)
     let post = g.linear(entries, "gen.post", last, Taps { first: 3, ..g.at(last) })?
     g.drop(last)
     let audio = g.plan.table(g.layout.rows * SAMPLES_PER_FRAME, WIDE)
