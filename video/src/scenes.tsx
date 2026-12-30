@@ -24,7 +24,7 @@ export const VoiceScene: React.FC = () => {
         {frame < claim.from - 6 ? (
           <Words text={listen.show} from={listen.from} frames={listen.frames} size={120} color={CREAM} align="center" />
         ) : (
-          <Words text={claim.show} from={claim.from} frames={claim.frames * 0.86} size={96} color={CREAM} accent={{ "637": HOT, kilobyte: HOT }} align="center" />
+          <Words text={claim.show} from={claim.from} frames={claim.frames * 0.86} size={96} color={CREAM} accent={{ "487": HOT, kilobyte: HOT }} align="center" />
         )}
       </div>
     </Splash>
@@ -60,7 +60,7 @@ export const TitleScene: React.FC = () => {
 };
 
 const PYTORCH_MB = 826.9;
-const OURS_MB = 0.6366;
+const OURS_MB = 0.487;
 const SQUARE = 832;
 const OURS_SQUARE = SQUARE * Math.sqrt(OURS_MB / PYTORCH_MB);
 const PACKAGE_ROWS: [string, number][][] = [
@@ -113,7 +113,7 @@ export const SizeScene: React.FC = () => {
       </div>
       <div style={{ position: "absolute", left: 1010, top: 540, whiteSpace: "nowrap" }}>
         <Words text="kokoro.blood" from={ours.from - 6} size={76} color={BLUSH} weight={700} />
-        <Words text="0.64 MB" from={ours.from + 2} size={204} color={CREAM} leading={1} />
+        <Words text="0.49 MB" from={ours.from + 2} size={204} color={CREAM} leading={1} />
       </div>
       <div style={{ position: "absolute", left: 1016, top: 866, display: "flex", alignItems: "center", gap: 26, opacity: ramp(frame, ours.from - 8, 4) }}>
         <div style={{ width: OURS_SQUARE, height: OURS_SQUARE, background: CREAM, transform: `translateY(${(1 - land) * -900}px)`, boxShadow: `0 0 0 ${10 * pulse(frame)}px rgba(250,241,223,.25)` }} />
@@ -124,9 +124,9 @@ export const SizeScene: React.FC = () => {
   );
 };
 
-const COMMAND = "kokoro.blood --model weights.bin --voice af_heart --in chapter.txt --out chapter.wav";
+const COMMAND = "kokoro.blood --model weights.bin --voice af_heart --in chapter.txt --out chapter.wav --stream";
 const ENTER = 2.25 * BEAT;
-const FIRST_AUDIO: [string, number][] = [["kokoro.blood", 66], ["ONNX, CPU", 1293], ["PyTorch, CPU", 3012]];
+const FIRST_AUDIO: [string, number][] = [["kokoro.blood", 52], ["ONNX, CPU", 1293], ["PyTorch, CPU", 3012]];
 const AXIS_MS = 3300;
 
 export const FirstAudioScene: React.FC = () => {
@@ -142,7 +142,7 @@ export const FirstAudioScene: React.FC = () => {
         <span style={{ color: HOT }}>$ </span>{typed}<span style={{ background: CREAM, opacity: frame % 30 < 16 && frame < ENTER ? 1 : 0 }}> </span>
       </Label>
       <div style={{ position: "absolute", left: 80, top: 218, display: "flex", alignItems: "center", gap: 64, opacity: frame >= ENTER + 4 ? 1 : 0 }}>
-        <div style={{ fontFamily: DISPLAY, fontWeight: 800, fontSize: 380, letterSpacing: "-0.06em", lineHeight: 0.95, color: HOT, transform: `scale(${0.7 + 0.3 * slam})`, transformOrigin: "0 60%", whiteSpace: "nowrap" }}>66 ms</div>
+        <div style={{ fontFamily: DISPLAY, fontWeight: 800, fontSize: 380, letterSpacing: "-0.06em", lineHeight: 0.95, color: HOT, transform: `scale(${0.7 + 0.3 * slam})`, transformOrigin: "0 60%", whiteSpace: "nowrap" }}>52 ms</div>
         <Wave filmFrame={film} width={620} height={300} bars={36} color={CREAM} gain={1} />
       </div>
       <div style={{ position: "absolute", left: 96, right: 96, top: 640, display: "flex", flexDirection: "column", gap: 26 }}>
@@ -158,12 +158,12 @@ export const FirstAudioScene: React.FC = () => {
           );
         })}
       </div>
-      <Footnote>Medians, five-minute chapter, Apple M6. The first launch of a new build takes 0.55 s.</Footnote>
+      <Footnote>Medians, five-minute chapter, Apple M6. The very first launch takes 0.32 s.</Footnote>
     </Splash>
   );
 };
 
-const RACERS: [string, number][] = [["kokoro.blood", 1.37], ["PyTorch, GPU", 12.11], ["PyTorch, CPU", 24.11], ["ONNX, CPU", 36.22], ["ONNX, CoreML", 37.46]];
+const RACERS: [string, number][] = [["kokoro.blood", 1.35], ["PyTorch, GPU", 12.11], ["PyTorch, CPU", 24.11], ["ONNX, CPU", 36.22], ["ONNX, CoreML", 37.46]];
 
 export const RaceScene: React.FC = () => {
   const frame = useCurrentFrame();
@@ -180,7 +180,7 @@ export const RaceScene: React.FC = () => {
     <Splash background={BACKGROUND.race}>
       <Header left="launch to last word" right={frame < forward ? "real time" : "fast-forward"} color={INK} />
       <div style={{ position: "absolute", left: 92, top: 122, right: 92, height: 150, display: "flex", justifyContent: "space-between", alignItems: "center", whiteSpace: "nowrap" }}>
-        {frame < done.from - 4 ? <Words text={title.show} from={title.from} frames={title.frames * 0.85} size={86} color={INK} /> : frame < others.from - 4 ? <Words text={done.show} from={done.from - 4} size={150} color={CRIMSON} /> : frame < verdict ? <Words text={others.show} from={others.from} frames={others.frames * 0.8} size={96} color={INK} /> : <Words text="280 seconds of speech in 1.37." from={verdict} frames={36} size={112} color={INK} accent={{ "1.37.": CRIMSON }} />}
+        {frame < done.from - 4 ? <Words text={title.show} from={title.from} frames={title.frames * 0.85} size={86} color={INK} /> : frame < others.from - 4 ? <Words text={done.show} from={done.from - 4} size={150} color={CRIMSON} /> : frame < verdict ? <Words text={others.show} from={others.from} frames={others.frames * 0.8} size={96} color={INK} /> : <Words text="280 seconds of speech in 1.35." from={verdict} frames={36} size={112} color={INK} accent={{ "1.35.": CRIMSON }} />}
         <div style={{ fontFamily: MONO, fontWeight: 700, fontSize: 84, color: finished && frame < forward ? CRIMSON : INK, opacity: ramp(frame, go - 10, 10) * (1 - ramp(frame, verdict - 8, 8)) }}>{clock.toFixed(1)} s</div>
       </div>
       <div style={{ position: "absolute", left: 96, top: 316, display: "flex", flexDirection: "column", gap: 20 }}>

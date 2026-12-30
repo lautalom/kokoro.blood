@@ -1,26 +1,28 @@
 # Benchmarks
 
-Measured on 2026-12-29 on an Apple M6 (12 cores, 32 GB), macOS 27.3.1 (26C91), with one system running at a time. Blood 0.0.26 (`5e39bf1d`). Voice `af_heart`. Nothing here is extrapolated.
+Measured on 2026-12-29 (baselines) and 2026-12-30 (kokoro.blood 0.1.0) on one Apple M6 (12 cores, 32 GB), macOS 27.3.1 (26C91), one system running at a time. Blood 0.0.26 (`5e39bf1d`). Voice `af_heart`. Nothing here is extrapolated.
 
 ## Five-minute chapter
 
 Medians of 3 runs. 820 words, about 280 s of audio (263 s on ONNX).
 
-| System | Install size MB | Startup ms | First audio ms | RTF | x-realtime | Peak footprint MB | Peak RSS MB |
+| System | Install size MB | Startup ms | First audio ms | Launch to last word s | RTF | x-realtime | Peak memory MB |
 |---|---|---|---|---|---|---|---|
-| **kokoro.blood** (Metal) | **0.64** | **27** | **66** | **0.0046** | **215.3** | **390** | **59** |
-| PyTorch, GPU (MPS) | 826.9 | 2959 | 3126 | 0.0308 | 32.4 | 2960 | 1837 |
-| PyTorch, CPU | 826.9 | 2857 | 3012 | 0.0752 | 13.3 | 2600 | 2750 |
-| ONNX, CPU | 131.5 | 249 | 1293 | 0.1373 | 7.3 | 971 | 1005 |
-| ONNX, CoreML | 131.5 | 1259 | 2332 | 0.1379 | 7.3 | 952 | 1102 |
+| **kokoro.blood** (Metal) | **0.49** | **22** | **52** | **1.35** | **0.0047** | **211** | **183** |
+| PyTorch, GPU (MPS) | 826.9 | 2959 | 3126 | 12.11 | 0.0327 | 31 | 2960 |
+| PyTorch, CPU | 826.9 | 2857 | 3012 | 24.11 | 0.0759 | 13 | 2600 |
+| ONNX, CPU | 131.5 | 249 | 1293 | 36.22 | 0.1367 | 7.3 | 971 |
+| ONNX, CoreML | 131.5 | 1259 | 2332 | 37.46 | 0.1380 | 7.2 | 952 |
 
-Against the best baseline in each column: 6.6x the throughput, 9.1x faster startup, 19.5x sooner first audio, 2.4x less memory, 207x smaller install. On the short sentence the throughput lead is 4.6x, on the article 6.0x.
+RTF and x-realtime are the first pass in a new process. A second pass in the same process is a little faster for most: 215 times real time here, 32 for PyTorch on the GPU. First audio is with `--stream`, and the baselines stream too.
 
-Peak footprint is the fair memory number, because it includes GPU buffers. RSS leaves most of them out.
+Against the best baseline in each column: 6.9x the throughput, 11x faster startup, 25x sooner first audio, 5.2x less memory, 270x smaller install. On the short sentence the throughput lead is 5.5x, on the article 6.2x.
 
 ## Read this before quoting the numbers
 
-- **The first launch is slower.** The first time a new build runs, macOS checks the binary and compiles its shaders. Median of 5 fresh builds on the short sentence: 506 ms to ready, 554 ms to first audio. The second launch of the same builds: 25 ms and 64 ms. The tables show normal launches.
+- **The first launch is slower.** The first time a new build runs, macOS checks the binary and compiles its shaders. Median of 5 builds with shaders this Mac had never seen, on the short sentence: 274 ms to ready, 323 ms to first audio. The second launch of the same builds: 23 ms and 63 ms. The tables show normal launches.
+- **Peak memory includes the GPU's.** macOS does not charge a process for memory that only its GPU code touched. For kokoro.blood that is 114 of the 183 MB, so the program reports it and the harness adds it. `/usr/bin/time -l` alone shows 69 MB, which is too kind.
+- **Two days.** The baselines ran the evening before. Repeating the short sentence and the article for all four on the second day gave medians within 7% of the ones here.
 - **Install size leaves out weights and, for the baselines, the Python interpreter.** Our weights file is 173.5 MB and also holds the pronunciation lexicon (4.7 MB) and the American voices.
 - **Precision differs.** We use FP16 weights. The baselines run their standard FP32 files. FP16 versions of the baselines were not measured.
 - **Baselines synthesize one sentence at a time**, which gives them early first audio. Rough probes put the cost at 2 to 8% of their throughput.
@@ -62,7 +64,7 @@ The last two miss the 0.99 correlation target against FP32. PyTorch with FP16 we
 
 - No package declares `.Net` or `.Process`. The compiler refuses code that uses the network without it.
 - `nm -u` shows no socket, DNS, CFNetwork, Network.framework, NSURL or TLS symbol.
-- `otool -L` lists Metal, Foundation, CoreFoundation, libobjc and libSystem. Foundation contains URL classes; the binary imports none of them.
+- `otool -L` lists Metal, Foundation, AudioToolbox, CoreFoundation, libobjc and libSystem. Foundation contains URL classes; the binary imports none of them.
 - It synthesizes speech under `sandbox-exec` with all network access denied.
 - The binary imports `dlsym`, probably from the Blood runtime (not traced). It contains no network function or library name to look up. A name assembled at run time would escape this check.
 
@@ -70,20 +72,20 @@ The same script fails, as it should, on a program that opens a socket and on one
 
 ## Ready to post
 
-> **kokoro.blood: Kokoro-82M text-to-speech in a 637 KB native binary.**
+> **kokoro.blood: Kokoro-82M text-to-speech in a 487 KB native binary.**
 >
 > Written in Blood with hand-written Metal kernels. No Python, no espeak, no network access: the compiler rejects it.
 >
 > On an Apple M6, a five-minute chapter:
-> - 215x realtime (PyTorch on the same GPU: 32x, ONNX on CPU: 7x)
-> - 66 ms from launch to first audio (PyTorch: 3.0 s, ONNX: 1.3 s)
-> - 390 MB peak memory (PyTorch: 2.6 GB, ONNX: 0.95 GB)
+> - 1.35 s from launch to the last word (PyTorch on the same GPU: 12.1 s, ONNX: 36 s)
+> - 52 ms from launch to first audio with `--stream` (PyTorch: 3.0 s, ONNX: 1.3 s)
+> - 183 MB peak memory (PyTorch: 2.6 GB, ONNX: 0.95 GB)
 >
-> The very first launch takes about 0.55 s while macOS compiles the shaders. Weights are a separate 174 MB FP16 file; the baselines ran in FP32. Tested on one machine, with method, raw data and caveats in the repo.
+> The very first launch takes about 0.3 s while macOS compiles the shaders. Weights are a separate 173 MB FP16 file; the baselines ran in FP32. Tested on one machine, with method, timing data and caveats in the repo.
 
 ## Full results
 
-Apple M6 (Mac18,1), 12 cores, 32 GB, macOS 27.3.1 (26C91). One-minute load average before each run: 2.0–13.0.
+Apple M6 (Mac18,1), 12 cores, 32 GB, macOS 27.3.1 (26C91). One-minute load average before each run: 1.1–11.9.
 
 Each cell is the median, with the lowest and highest run in brackets. MB is 10^6 bytes.
 
@@ -93,7 +95,8 @@ first audio     process launch until the first samples are available to the call
 first pass      text in hand to last samples, no warm-up, text processing included
 repeat pass     the same work again in the same process; RTF and x-realtime use this pass
 RTF             synthesis seconds / audio seconds; x-realtime is its inverse
-peak memory     /usr/bin/time -l around the whole process, both passes
+peak memory     /usr/bin/time -l around the whole process, both passes; the footprint also gets
+                GPU memory the program reports because macOS does not charge it
 install size    what a user installs apart from model weights; Python interpreter not counted
 launch          taken outside the process, so exec, dyld, interpreter startup and imports count
 ```
@@ -102,7 +105,7 @@ launch          taken outside the process, so exec, dyld, interpreter startup an
 
 | System | Version | Device | Install MB | Weights MB |
 | --- | --- | --- | --- | --- |
-| kokoro.blood | sha256:7b9f325fbbaf | GPU via Metal | 0.6 | 173.5 |
+| kokoro.blood | sha256:a5b444af44bf | GPU via Metal | 0.5 | 173.5 |
 | pytorch-cpu | kokoro 0.9.4, torch 2.16.0 | CPU | 826.9 | 327.7 |
 | pytorch-mps | kokoro 0.9.4, torch 2.16.0 | GPU via MPS, CPU fallback on | 826.9 | 327.7 |
 | onnx-cpu | kokoro-onnx 0.7.0, onnxruntime 1.32.0 | CPU | 131.5 | 353.7 |
@@ -114,7 +117,7 @@ Input SHA-256 `bcc955af09b26640d41a3139a6c0b196e9e62798fc647c46ab702635560dbeff`
 
 | System | Runs | Cold start ms | First audio ms | Audio s | Synthesis s | RTF | First-pass RTF | x-realtime | Peak RSS MB | Peak footprint MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| kokoro.blood | 5 | 26 (22–27) | 76 (71–78) | 4.3 (4.3–4.3) | 0.027 (0.027–0.027) | 0.0064 (0.0064–0.0064) | 0.0116 (0.0112–0.0118) | 156.2 (155.6–156.4) | 19 (19–19) | 92 (92–92) |
+| kokoro.blood | 5 | 22 (21–24) | 63 (62–74) | 4.3 (4.3–4.3) | 0.027 (0.027–0.027) | 0.0063 (0.0063–0.0064) | 0.0095 (0.0094–0.0117) | 157.7 (157.2–157.8) | 18 (18–18) | 86 (85–86) |
 | pytorch-cpu | 5 | 2826 (2695–2844) | 3145 (3014–3168) | 4.4 (4.4–4.4) | 0.310 (0.306–0.316) | 0.0700 (0.0692–0.0713) | 0.0721 (0.0714–0.0731) | 14.3 (14.0–14.5) | 1579 (1578–1579) | 1495 (1495–1496) |
 | pytorch-mps | 5 | 2917 (2842–3453) | 3152 (3079–4221) | 4.4 (4.4–4.4) | 0.131 (0.131–0.141) | 0.0297 (0.0297–0.0318) | 0.0521 (0.0506–0.3070) | 33.7 (31.5–33.7) | 1379 (1378–1379) | 2437 (2436–2446) |
 | onnx-cpu | 5 | 236 (230–341) | 1654 (1619–1737) | 4.5 (4.5–4.5) | 1.385 (1.377–1.436) | 0.3043 (0.3027–0.3155) | 0.3109 (0.2929–0.3300) | 3.3 (3.2–3.3) | 698 (697–699) | 670 (669–671) |
@@ -126,7 +129,7 @@ Input SHA-256 `87fba240c04cc485f1ab3fda39188452d3da37919678f039f39b85e45b8c99ca`
 
 | System | Runs | Cold start ms | First audio ms | Audio s | Synthesis s | RTF | First-pass RTF | x-realtime | Peak RSS MB | Peak footprint MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| kokoro.blood | 5 | 24 (22–24) | 77 (75–78) | 41.3 (41.3–41.3) | 0.202 (0.201–0.202) | 0.0049 (0.0049–0.0049) | 0.0056 (0.0056–0.0057) | 204.8 (204.3–205.4) | 38 (38–38) | 332 (332–332) |
+| kokoro.blood | 5 | 22 (22–25) | 67 (66–69) | 41.3 (41.3–41.3) | 0.204 (0.204–0.204) | 0.0049 (0.0049–0.0049) | 0.0053 (0.0053–0.0053) | 202.2 (202.1–202.5) | 32 (31–32) | 151 (150–151) |
 | pytorch-cpu | 5 | 2715 (2693–2774) | 3267 (3251–3328) | 40.9 (40.9–40.9) | 2.784 (2.765–2.822) | 0.0680 (0.0676–0.0689) | 0.0694 (0.0692–0.0699) | 14.7 (14.5–14.8) | 2913 (2912–2913) | 2830 (2829–2830) |
 | pytorch-mps | 5 | 2887 (2873–2953) | 3233 (3201–3365) | 40.9 (40.9–40.9) | 1.201 (1.199–1.203) | 0.0293 (0.0293–0.0294) | 0.0326 (0.0325–0.0443) | 34.1 (34.0–34.1) | 1378 (1378–1379) | 2453 (2452–2454) |
 | onnx-cpu | 5 | 236 (230–237) | 1841 (1786–1891) | 43.0 (43.0–43.0) | 6.511 (6.431–6.558) | 0.1516 (0.1497–0.1527) | 0.1528 (0.1482–0.1533) | 6.6 (6.5–6.7) | 923 (923–924) | 890 (889–891) |
@@ -138,7 +141,7 @@ Input SHA-256 `8cef43316253e6eda9a0da3e1c6abd265be46b9c5594ec70f637516569b4ad83`
 
 | System | Runs | Cold start ms | First audio ms | Audio s | Synthesis s | RTF | First-pass RTF | x-realtime | Peak RSS MB | Peak footprint MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| kokoro.blood | 3 | 27 (25–27) | 66 (62–66) | 279.6 (279.6–279.6) | 1.298 (1.298–1.299) | 0.0046 (0.0046–0.0046) | 0.0048 (0.0048–0.0048) | 215.3 (215.2–215.4) | 59 (59–59) | 390 (390–390) |
+| kokoro.blood | 3 | 22 (21–23) | 52 (51–60) | 279.6 (279.6–279.6) | 1.302 (1.302–1.304) | 0.0047 (0.0047–0.0047) | 0.0047 (0.0047–0.0048) | 214.6 (214.4–214.7) | 49 (49–49) | 183 (183–183) |
 | pytorch-cpu | 3 | 2857 (2851–2889) | 3012 (3006–3043) | 280.1 (280.1–280.1) | 21.071 (20.830–21.424) | 0.0752 (0.0744–0.0765) | 0.0759 (0.0749–0.0760) | 13.3 (13.1–13.4) | 2750 (2740–2772) | 2600 (2589–2606) |
 | pytorch-mps | 3 | 2959 (2956–2990) | 3126 (3125–3290) | 280.1 (280.1–280.1) | 8.640 (8.640–8.643) | 0.0308 (0.0308–0.0308) | 0.0327 (0.0326–0.0362) | 32.4 (32.4–32.4) | 1837 (1836–1837) | 2960 (2959–2960) |
 | onnx-cpu | 3 | 249 (239–255) | 1293 (1212–1309) | 263.0 (263.0–263.0) | 36.118 (34.978–36.120) | 0.1373 (0.1330–0.1373) | 0.1367 (0.1346–0.1387) | 7.3 (7.3–7.5) | 1005 (1004–1005) | 971 (970–971) |

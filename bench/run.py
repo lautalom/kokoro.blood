@@ -32,7 +32,8 @@ first audio     process launch until the first samples are available to the call
 first pass      text in hand to last samples, no warm-up, text processing included
 repeat pass     the same work again in the same process; RTF and x-realtime use this pass
 RTF             synthesis seconds / audio seconds; x-realtime is its inverse
-peak memory     /usr/bin/time -l around the whole process, both passes
+peak memory     /usr/bin/time -l around the whole process, both passes; the footprint also gets
+                GPU memory the program reports because macOS does not charge it
 install size    what a user installs apart from model weights; Python interpreter not counted
 launch          taken outside the process, so exec, dyld, interpreter startup and imports count"""
 

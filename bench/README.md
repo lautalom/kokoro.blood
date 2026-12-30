@@ -12,7 +12,7 @@ The same code times every system. Each process synthesizes the same input twice 
 | First audio | process launch until the first samples are available to the caller, first pass |
 | First-pass RTF | text in hand to last samples, no warm-up, over audio seconds; includes text processing |
 | RTF, x-realtime | the repeat pass in the same process |
-| Peak RSS, peak footprint | `/usr/bin/time -l` around the whole process, both passes |
+| Peak RSS, peak footprint | `/usr/bin/time -l` around the whole process, both passes. macOS does not charge kokoro.blood for memory that only its GPU code touched, so the program reports that and the harness adds it to the footprint |
 | Install size | what a user installs apart from weights; weights are listed separately |
 
 Launch is taken outside the process. `run.py` stamps the bench line on arrival, subtracts `report_ns`, and adds that gap to cold start and first audio, so exec, dyld, interpreter startup and imports count. "Cold" means a new process, not an empty disk cache.
