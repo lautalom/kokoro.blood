@@ -13,10 +13,10 @@ cat <<NOTES
 
 ## Install
 
-Needs a Mac with an M1 or newer and macOS 26 or newer, or Linux on x86-64 with glibc 2.36 or newer and a Vulkan 1.2 driver. The weights are a separate download, 173 MB, and stay the same between versions. On Linux, set \`platform=linux-x86_64\` instead.
+Needs a Mac with an M1 or newer and macOS 26 or newer, or Linux on x86-64 with glibc 2.36 or newer and a Vulkan 1.2 driver. The weights are a separate download, 173 MB, and stay the same between versions.
 
 \`\`\`sh
-platform=macos-arm64
+platform=\$([ "\$(uname)" = Linux ] && echo linux-x86_64 || echo macos-arm64)
 mkdir kokoro.blood && cd kokoro.blood
 curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v$version/kokoro.blood-$version-\$platform.tar.gz | tar xz
 curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin

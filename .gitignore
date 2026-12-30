@@ -3,6 +3,7 @@
 *.jsonl
 !bench/results.jsonl
 !bench/results-linux.jsonl
+!bench/results-after-rest.jsonl
 __pycache__/
 .venv/
 /build/

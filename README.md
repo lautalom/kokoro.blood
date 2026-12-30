@@ -2,55 +2,46 @@
 
 ![kokoro.blood: text to speech for Mac and Linux](docs/hero.png)
 
-Kokoro-82M text-to-speech for Macs with Apple Silicon and for Linux. One binary under 1 MB, written in Blood with Metal and Vulkan kernels, with no Python and no network access. An optional second program, `kokoro-serve`, answers the same requests as OpenAI's speech API, on your own computer.
+Text-to-speech that runs on your own computer, on **Mac and Linux**. It runs the Kokoro-82M voice model on your GPU from a single program under 1 MB, with no Python and no network access. It is written in Blood, with Metal kernels for the Mac and Vulkan kernels for Linux.
 
-A five-minute chapter on an Apple M6:
+A second, optional program, `kokoro-serve`, answers the same requests as OpenAI's speech API.
 
-| | kokoro.blood | PyTorch, same GPU | ONNX, CPU |
-|---|---|---|---|
-| Launch to the last word | **1.35 s** | 12.1 s | 36.2 s |
-| Launch to first audio, streamed | **50 ms**, or 107 ms if the GPU was idle | 3126 ms | 1293 ms |
-| Peak memory, GPU included | **183 MB** | 2960 MB | 971 MB |
-| Install size without weights | **0.50 MB** | 827 MB | 132 MB |
+A five-minute chapter:
 
-On Linux, the Radeon 890M built into a Ryzen AI 9 HX 370 takes 4.5 s for the same chapter, 63 times faster than it plays, with the first audio after 80 ms and 352 MB of memory.
+| | kokoro.blood on Linux, Radeon 890M | kokoro.blood on Mac, Apple M6 | PyTorch, same M6 | ONNX, same M6 |
+|---|---|---|---|---|
+| Launch to first audio, streamed | **87 ms** | **104 ms** | 3126 ms | 1293 ms |
+| Launch to the last word | **4.35 s** | **1.43 s** | 12.1 s | 36.2 s |
+| Peak memory, GPU included | **353 MB** | **183 MB** | 2960 MB | 971 MB |
+| Install size without weights | **0.79 MB** | **0.50 MB** | 827 MB | 132 MB |
 
-[BENCHMARKS.md](BENCHMARKS.md) has the method and the caveats, and [bench/](bench) every timed run.
+PyTorch ran on the GPU and ONNX on the processor, the fastest choice for each. They were not measured on Linux. kokoro.blood is launched after a few seconds of rest, which costs it some speed; the others were not slowed that way. [BENCHMARKS.md](BENCHMARKS.md) has the method and the caveats, and [bench/](bench) every timed run.
 
 ## Install
 
-Download the program for your system, then the weights, which are a separate 173 MB file.
+| | You need |
+|---|---|
+| **Linux** | x86-64, glibc 2.36 or newer (Ubuntu 24.04, Debian 12), and a Vulkan 1.2 driver for your GPU |
+| **Mac** | an M1 or newer and macOS 26 or newer, for Metal 4, which virtual machines do not offer |
 
-**Mac** with an M1 or newer and macOS 26 or newer, for Metal 4. Virtual machines do not offer it.
+The same commands work on both. The weights are a separate 173 MB file.
 
 ```sh
+platform=$([ "$(uname)" = Linux ] && echo linux-x86_64 || echo macos-arm64)
 mkdir kokoro.blood && cd kokoro.blood
-curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v0.3.0/kokoro.blood-0.3.0-macos-arm64.tar.gz | tar xz
-```
-
-**Linux** on x86-64 with glibc 2.36 or newer (Ubuntu 24.04, Debian 12) and a Vulkan 1.2 driver for your GPU.
-
-```sh
-mkdir kokoro.blood && cd kokoro.blood
-curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v0.3.0/kokoro.blood-0.3.0-linux-x86_64.tar.gz | tar xz
-```
-
-**Both:**
-
-```sh
+curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v0.3.0/kokoro.blood-0.3.0-$platform.tar.gz | tar xz
 curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin
 echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --play
 ```
 
 The first launch takes a little longer, because the system compiles the shaders: about a quarter of a second on the M6, and less than a tenth on the Radeon.
 
-Where it has been run:
+It has been run on two GPUs, so [your numbers are welcome](CONTRIBUTING.md):
 
-- **Mac:** only an M6. Apple lists the GPU features it uses for every M-series chip, but M5 and newer have extra matrix hardware, so expect lower speeds on M1 to M4.
-- **Linux:** an AMD Radeon 890M, a GPU built into the processor. NVIDIA, Intel and separate graphics cards have not been tried. Without a GPU, Mesa's software driver works on the processor, much more slowly.
-- **Not at all:** Windows and Intel Macs.
+- **Linux:** an AMD Radeon 890M, which is built into the processor. NVIDIA, Intel and separate graphics cards have not been tried. Without a GPU, Mesa's software driver works on the processor, much more slowly.
+- **Mac:** an M6. Apple lists the GPU features it uses for every M-series chip, but M5 and newer have extra matrix hardware, so expect lower speeds on M1 to M4.
 
-[Your numbers are welcome](CONTRIBUTING.md).
+It does not run on Windows or on Intel Macs.
 
 ## Use
 

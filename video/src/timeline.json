@@ -6,23 +6,25 @@
     { "id": "title", "beats": 9 },
     { "id": "size", "beats": 11 },
     { "id": "first", "beats": 8 },
-    { "id": "race", "beats": 18 },
+    { "id": "race", "beats": 23 },
     { "id": "network", "beats": 9 },
     { "id": "voices", "beats": 11 },
     { "id": "end", "beats": 16 }
   ],
   "lines": [
     { "scene": "voice", "at": 2.5, "voice": "af_heart", "say": "Listen.", "show": "Listen." },
-    { "scene": "voice", "at": 5, "voice": "af_heart", "say": "This voice is a four hundred and eighty-seven kilobyte program.", "show": "This voice is a 487 kilobyte program." },
+    { "scene": "voice", "at": 5, "voice": "af_heart", "say": "This voice is a five hundred and three kilobyte program.", "show": "This voice is a 503 kilobyte program." },
     { "scene": "title", "at": 0.75, "voice": "af_heart", "say": "This is kokoro dot blood.", "show": "kokoro.blood" },
-    { "scene": "title", "at": 4.5, "voice": "af_heart", "say": "Text to speech for Apple Silicon.", "show": "Text to speech for Apple Silicon" },
+    { "scene": "title", "at": 4.5, "voice": "af_heart", "say": "Text to speech for Mac and Linux.", "show": "Text to speech for Mac and Linux" },
     { "scene": "size", "at": 0.75, "voice": "af_heart", "say": "PyTorch needs eight hundred and twenty-seven megabytes.", "show": "PyTorch needs 827 MB." },
-    { "scene": "size", "at": 7, "voice": "af_heart", "say": "This needs half of one.", "show": "This needs half of one." },
-    { "scene": "first", "at": 1, "voice": "af_heart", "say": "Fifty-two milliseconds after launch, it is already talking.", "show": "52 ms after launch, it is already talking." },
+    { "scene": "size", "at": 7, "voice": "af_heart", "say": "This needs less than one.", "show": "This needs less than one." },
+    { "scene": "first", "at": 1, "voice": "af_heart", "say": "A tenth of a second after launch, it is already talking.", "show": "A tenth of a second after launch, it is already talking." },
     { "scene": "race", "at": 0.75, "voice": "af_heart", "say": "Now, a five minute chapter, in real time.", "show": "A five-minute chapter, in real time." },
     { "scene": "race", "at": 5.5, "voice": "af_heart", "say": "Go.", "show": "Go." },
     { "scene": "race", "at": 8.25, "voice": "af_heart", "say": "Done.", "show": "Done." },
-    { "scene": "race", "at": 10.75, "voice": "af_heart", "say": "The others are still reading.", "show": "The others are still reading." },
+    { "scene": "race", "at": 10.5, "voice": "af_heart", "say": "And on Linux.", "show": "And on Linux." },
+    { "scene": "race", "at": 13.25, "voice": "am_michael", "say": "Done.", "show": "Done." },
+    { "scene": "race", "at": 15.25, "voice": "af_heart", "say": "The others are still reading.", "show": "The others are still reading." },
     { "scene": "network", "at": 0.75, "voice": "af_heart", "say": "It never touches the network. The compiler checks.", "show": "It never touches the network. The compiler checks." },
     { "scene": "voices", "at": 0.75, "voice": "am_michael", "say": "Twenty voices.", "show": "Twenty voices." },
     { "scene": "voices", "at": 3.5, "voice": "af_bella", "say": "All American.", "show": "All American." },
@@ -31,5 +33,5 @@
     { "scene": "end", "at": 1.5, "voice": "af_heart", "say": "Kokoro means heart.", "show": "Kokoro means heart." },
     { "scene": "end", "at": 5, "voice": "af_heart", "say": "This one runs on blood.", "show": "This one runs on blood." }
   ],
-  "race": { "startBeat": 5.75, "oursSeconds": 1.35 }
+  "race": { "startBeat": 5.75, "macSeconds": 1.43, "linuxSeconds": 4.35 }
 }

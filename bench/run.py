@@ -199,6 +199,7 @@ def parse_arguments():
     parser.add_argument("--system", nargs="+", choices=["all", *SYSTEMS], default=["all"])
     parser.add_argument("--input", nargs="+", choices=["all", *INPUTS], default=["all"])
     parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--pause", type=float, default=0, help="seconds of rest before each launch, which lets the GPU go idle")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--weights", type=Path, default=DEV / "weights.bin")
     parser.add_argument("--audio", type=Path, default=BENCH / "audio")
@@ -233,8 +234,10 @@ def main():
                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "load_average": os.getloadavg()[0],
                     "machine": host,
+                    "pause_seconds": arguments.pause,
                 }
                 command = system_command(system, arguments.binary, arguments.weights)
+                time.sleep(arguments.pause)
                 try:
                     record |= measure(command, text_path, arguments.audio / f"{system}-{name}-{run_index}.wav")
                     summary = (

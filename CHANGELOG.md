@@ -6,21 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.3.0] - 2026-12-30
 
-### Added
-
-- Linux on x86-64, with the same voices, options, server and sound output as on the Mac. The GPU kernels are written again for Vulkan. Tested on an AMD Radeon 890M and on Mesa's software driver.
-
-## [0.2.0] - 2026-12-30
+Version 0.2.0 was not released; its changes are here.
 
 ### Added
 
-- `kokoro-serve`, a second program that answers OpenAI's speech API on your own Mac, as MP3, WAV or PCM. `kokoro.blood` itself still has no network access.
+- **Linux** on x86-64, with the same voices, options, server and sound output as on the Mac. The GPU kernels are written again for Vulkan. Tested on an AMD Radeon 890M and on Mesa's software driver.
+- **`kokoro-serve`**, a second program that answers OpenAI's speech API on your own computer, as MP3, WAV or PCM. `kokoro.blood` itself still has no network access.
 - `--speed`, from 0.25 to 4.
 - `--voices` lists the voices in the weights file.
 
 ### Changed
 
 - The exit code is 3 when the text has nothing to say. It was 1.
+
+### Corrected
+
+- 0.1.0 was announced with 52 ms from launch to first audio on an M6. That holds only when launches follow each other. After a few seconds of rest it takes about a tenth of a second.
 
 ## [0.1.0] - 2026-12-30
 
