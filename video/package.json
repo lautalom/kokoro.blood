@@ -1,0 +1,22 @@
+{
+  "name": "kokoro-blood-video",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio",
+    "render": "remotion render Launch out/launch.mp4 --gl=angle --crf=16 --audio-bitrate=256k"
+  },
+  "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "6.0.2",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
+    "@fontsource/shippori-mincho-b1": "6.0.1",
+    "@remotion/cli": "4.0.552",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.552"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "typescript": "7.1.2"
+  }
+}

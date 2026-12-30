@@ -1,5 +1,7 @@
 # kokoro.blood
 
+![kokoro.blood: text to speech for Apple Silicon](docs/hero.png)
+
 Kokoro-82M text-to-speech for Apple Silicon. One 637 KB binary written in Blood and Metal, with no Python and no network access.
 
 On an Apple M6 it reads a five-minute chapter at 215 times real time, and the first audio is ready 66 ms after launch. PyTorch on the same GPU reaches 32 times and needs 3.1 seconds. [BENCHMARKS.md](BENCHMARKS.md) has the method, the raw data and the caveats.
