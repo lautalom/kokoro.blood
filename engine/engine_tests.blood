@@ -1,0 +1,148 @@
+namespace kokoro_engine
+
+const NAME_AT: u64 = 64
+const DTYPE_AT: u64 = 128
+const FIRST_DIM_AT: u64 = 136
+const OFFSET_AT: u64 = 152
+const DATA_AT: u64 = 192
+const FILE_BYTES: u64 = 16384
+
+priv fn seal(mut file: std.bytes.Bytes) {
+    let crc = std.hash.crc32(file.view_range(64, 192))
+    file.put_u32_le(40, crc)
+}
+
+priv fn small_file() -> std.bytes.Bytes {
+    let file = std.bytes.Bytes.zeroed(FILE_BYTES)
+    file.put_u64_le(0, std.bytes.load_u64_le("KOKOROB1", 0))
+    file.put_u32_le(8, 1)
+    file.put_u32_le(12, 1)
+    file.put_u64_le(16, 64)
+    file.put_u64_le(24, 128)
+    file.put_u64_le(32, FILE_BYTES)
+    file.put_u32_le(NAME_AT, 'w')
+    file.put_u32_le(DTYPE_AT, 2)
+    file.put_u32_le(DTYPE_AT + 4, 1)
+    file.put_u32_le(FIRST_DIM_AT, 3)
+    file.put_u32_le(FIRST_DIM_AT + 4, 1)
+    file.put_u32_le(FIRST_DIM_AT + 8, 1)
+    file.put_u32_le(FIRST_DIM_AT + 12, 1)
+    file.put_u64_le(OFFSET_AT, DATA_AT)
+    file.put_u64_le(OFFSET_AT + 8, 3)
+    file.put_u32_le(DATA_AT, std.bytes.load_u32_le("abc\0", 0))
+    file.put_u32_le(OFFSET_AT + 16, std.hash.crc32("abc"))
+    seal(mut file)
+    file
+}
+
+priv fn refusal(file: [u8]) -> str {
+    match try kokoro_engine.weights.parse(file) {
+        .Ok(_) => "accepted"
+        .Err(e) => e.message()
+    }
+}
+
+test "a well formed file is read and its data checksum holds" {
+    let file = small_file()
+    let entries = kokoro_engine.weights.parse(file)?
+    assert entries.get("w")?.offset == DATA_AT
+    kokoro_engine.weights.verify_data(file, entries)?
+}
+
+test "a damaged data byte is found only when data is verified" {
+    let file = small_file()
+    file.put_u32_le(DATA_AT, 'X')
+    let entries = kokoro_engine.weights.parse(file)?
+    let found = match try kokoro_engine.weights.verify_data(file, entries) {
+        .Ok(_) => false
+        .Err(e) => e.message().contains("wrong checksum")
+    }
+    assert found
+}
+
+test "truncation at every kind of boundary is refused" {
+    let file = small_file()
+    for size in [0u64, 7, 63, 64, 191, 192, 16383] {
+        assert refusal(file.view_range(0, size)).contains("header")
+    }
+}
+
+test "wrong magic, version and index bytes are refused by name" {
+    let magic = small_file()
+    magic.put_u32_le(0, 0)
+    assert refusal(magic).contains("not a KOKOROB1 file")
+    let version = small_file()
+    version.put_u32_le(8, 2)
+    assert refusal(version).contains("version 2")
+    let index = small_file()
+    index.put_u32_le(FIRST_DIM_AT, 4)
+    assert refusal(index).contains("index checksum")
+}
+
+test "a sealed index that points outside the file is still refused" {
+    let far = small_file()
+    far.put_u64_le(OFFSET_AT, FILE_BYTES)
+    seal(mut far)
+    assert refusal(far).contains("outside the file")
+    let wrapping = small_file()
+    wrapping.put_u64_le(OFFSET_AT, std.u64.MAX - 63)
+    seal(mut wrapping)
+    assert refusal(wrapping).contains("outside the file")
+    let huge = small_file()
+    huge.put_u32_le(FIRST_DIM_AT, std.u32.MAX)
+    huge.put_u32_le(FIRST_DIM_AT + 4, std.u32.MAX)
+    huge.put_u32_le(FIRST_DIM_AT + 8, std.u32.MAX)
+    seal(mut huge)
+    assert refusal(huge).contains("larger than the file")
+    let mismatch = small_file()
+    mismatch.put_u32_le(FIRST_DIM_AT, 4)
+    seal(mut mismatch)
+    assert refusal(mismatch).contains("does not match its shape")
+    let count = small_file()
+    count.put_u32_le(12, std.u32.MAX)
+    assert refusal(count).contains("index does not fit")
+}
+
+test "released arena space is reused and neighbours merge" {
+    let p = Plan.above(0)
+    let a = p.bytes(1000)
+    let b = p.bytes(1000)
+    let c = p.bytes(1000)
+    let top = p.top
+    p.release(a)
+    p.release(c)
+    p.release(b)
+    let whole = p.bytes(top - 16384)
+    assert whole.offset == a.offset && p.top == top
+}
+
+test "a barrier is placed exactly where a dispatch depends on an earlier one" {
+    let p = Plan.above(0)
+    let a = p.bytes(64)
+    let b = p.bytes(64)
+    let c = p.bytes(64)
+    let grid = Grid { size: (1, 1), group: (1, 1) }
+    let none: [u32; 0] = []
+    let independent: [Slot; 2] = [a, b]
+    let also_reads_a: [Slot; 2] = [a, c]
+    let reads_b: [Slot; 2] = [b, c]
+    p.run(LEAKY, independent, none, grid)
+    p.run(LEAKY, also_reads_a, none, grid)
+    p.run(LEAKY, reads_b, none, grid)
+    assert p.list[0].needs_barrier == 0 && p.list[1].needs_barrier == 0 && p.list[2].needs_barrier == 1
+}
+
+test "inputs the model cannot take are refused before the GPU sees them" {
+    let ok = Utterance { tokens: [0, 50, 0], style_row: 509 }
+    check([ok])?
+    let bad: Vec<Utterance> = [
+        Utterance { tokens: [0], style_row: 0 },
+        Utterance { tokens: Vec.filled(513, 0), style_row: 0 },
+        Utterance { tokens: [0, 178, 0], style_row: 0 },
+        Utterance { tokens: [0, 50, 0], style_row: 510 },
+    ]
+    for i in 0..bad.len() {
+        assert (try check(bad[i..i + 1])).is_err()
+    }
+    check([Utterance { tokens: Vec.filled(512, 177), style_row: 0 }])?
+}

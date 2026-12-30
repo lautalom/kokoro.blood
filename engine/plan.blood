@@ -1,0 +1,176 @@
+namespace kokoro_engine
+
+const ALIGN: u64 = 256
+const GUARD_BYTES_FOR_TAPS_BEFORE_ROW_ZERO: u64 = 16384
+const TILE_ROWS: u64 = 32
+const TAIL_ROWS: u64 = 32
+
+pub const KERNELS: str = "matmul_wide matmul_wide_64 matmul_half matmul_half_64 measure_wide measure_half activate_wide activate_half place_wide place_half depthwise_wide depthwise_half split merge_moments halve_rate layer_norm attention lstm embed curve phase_turns harmonic_source spectrum inverse_spectrum mean_of_three leaky reflect_join"
+pub const MATMUL: u32 = 0
+pub const MEASURE: u32 = 4
+pub const ACTIVATE: u32 = 6
+pub const PLACE: u32 = 8
+pub const DEPTHWISE: u32 = 10
+pub const SPLIT: u32 = 12
+pub const MERGE_MOMENTS: u32 = 13
+pub const HALVE_RATE: u32 = 14
+pub const LAYER_NORM: u32 = 15
+pub const ATTENTION: u32 = 16
+pub const LSTM: u32 = 17
+pub const EMBED: u32 = 18
+pub const CURVE: u32 = 19
+pub const PHASE_TURNS: u32 = 20
+pub const HARMONIC_SOURCE: u32 = 21
+pub const SPECTRUM: u32 = 22
+pub const INVERSE_SPECTRUM: u32 = 23
+pub const MEAN_OF_THREE: u32 = 24
+pub const LEAKY: u32 = 25
+pub const REFLECT_JOIN: u32 = 26
+
+@derive(Copy)
+pub struct Slot {
+    pub in_arena: bool
+    pub offset: u64
+    priv base: u64
+    priv end: u64
+}
+
+@derive(Copy)
+priv struct Range {
+    base: u64
+    end: u64
+}
+
+pub struct Upload {
+    pub offset: u64
+    pub words: Vec<u32>
+}
+
+pub struct Plan {
+    pub list: Vec<kokoro_engine.gpu.Dispatch>
+    pub uploads: Vec<Upload>
+    pub top: u64
+    priv free: Vec<Range>
+    priv read_since_barrier: Vec<Range>
+    priv written_since_barrier: Vec<Range>
+}
+
+@derive(Copy)
+pub struct Grid {
+    pub size: (u64, u64)
+    pub group: (u64, u64)
+    pub counts_threads: bool = false
+    pub scratch_bytes: u64 = 0
+    pub outputs: u64 = 1
+}
+
+pub fn round_up(n: u64, unit: u64) -> u64 {
+    (n + unit - 1) / unit * unit
+}
+
+pub fn Plan.above(kept_bytes: u64) -> Plan {
+    Plan { list: [], uploads: [], top: kept_bytes, free: [], read_since_barrier: [], written_since_barrier: [] }
+}
+
+pub fn Slot.of_weights(offset: u64) -> Slot {
+    Slot { in_arena: false, offset, base: 0, end: 0 }
+}
+
+pub fn Slot.skip_bytes(s: Slot, bytes: u64) -> Slot {
+    Slot { offset: s.offset + bytes, ..s }
+}
+
+pub fn Plan.bytes(mut p: Plan, payload: u64) -> Slot {
+    let need = GUARD_BYTES_FOR_TAPS_BEFORE_ROW_ZERO + round_up(payload, ALIGN)
+    for i in 0..p.free.len() {
+        let hole = p.free[i]
+        if hole.end - hole.base >= need {
+            if hole.end - hole.base == need {
+                let _ = try p.free.swap_remove(i)
+            } else {
+                p.free[i].base = hole.base + need
+            }
+            return slot_at(hole.base, need)
+        }
+    }
+    let base = p.top
+    p.top = base + need
+    slot_at(base, need)
+}
+
+priv fn slot_at(base: u64, need: u64) -> Slot {
+    Slot { in_arena: true, offset: base + GUARD_BYTES_FOR_TAPS_BEFORE_ROW_ZERO, base, end: base + need }
+}
+
+pub fn Plan.table(mut p: Plan, rows: u64, row_bytes: u64) -> Slot {
+    p.bytes((round_up(rows, TILE_ROWS) + TAIL_ROWS) * row_bytes)
+}
+
+pub fn Plan.release(mut p: Plan, s: Slot) {
+    let merged = Range { base: s.base, end: s.end }
+    let i: u64 = 0
+    while i < p.free.len() {
+        let hole = p.free[i]
+        if hole.end == merged.base || hole.base == merged.end {
+            merged = Range { base: std.num.min(hole.base, merged.base), end: std.num.max(hole.end, merged.end) }
+            let _ = try p.free.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+    p.free.push(merged)
+}
+
+pub fn Plan.upload(mut p: Plan, move words: Vec<u32>) -> Slot {
+    let s = p.bytes(words.len() * 4)
+    p.uploads.push(Upload { offset: s.offset, words })
+    s
+}
+
+priv fn touches(ranges: Vec<Range>, s: Slot) -> bool {
+    for r in ranges {
+        if s.base < r.end && r.base < s.end { return true }
+    }
+    false
+}
+
+pub fn Plan.run(mut p: Plan, kernel: u32, slots: [Slot], args: [u32], grid: Grid) {
+    let offsets: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let homes: [u32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let words: [u32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let first_output = slots.len() - grid.outputs
+    let conflicts = false
+    for i in 0..slots.len() {
+        conflicts = conflicts || (i >= first_output && touches(p.read_since_barrier, slots[i]))
+        offsets[i] = slots[i].offset
+        homes[i] = if slots[i].in_arena { 1 } else { 0 }
+        conflicts = conflicts || (slots[i].in_arena && touches(p.written_since_barrier, slots[i]))
+    }
+    for i in 0..args.len() {
+        words[i] = args[i]
+    }
+    if conflicts {
+        p.read_since_barrier.clear()
+        p.written_since_barrier.clear()
+    }
+    for i in 0..slots.len() {
+        if slots[i].in_arena {
+            let r = Range { base: slots[i].base, end: slots[i].end }
+            if i >= first_output { p.written_since_barrier.push(r) } else { p.read_since_barrier.push(r) }
+        }
+    }
+    p.list.push(kokoro_engine.gpu.Dispatch {
+        pipeline: kernel
+        needs_barrier: if conflicts { 1 } else { 0 }
+        counts_threads: if grid.counts_threads { 1 } else { 0 }
+        slot_count: slots.len().to_u32()
+        grid: [grid.size.0.to_u32(), grid.size.1.to_u32()]
+        group: [grid.group.0.to_u32(), grid.group.1.to_u32()]
+        scratch_bytes: grid.scratch_bytes.to_u32()
+        args_bytes: (args.len() * 4).to_u32()
+        in_arena: homes
+        args: words
+        reserved: 0
+        offset: offsets
+    })
+}

@@ -1,0 +1,36 @@
+namespace kokoro
+
+priv fn pcm_of(samples: [f32]) -> Vec<i16> {
+    let bytes: Vec<u8> = []
+    push_pcm16(mut bytes, samples)
+    [std.bytes.load_u16_le(bytes, 2 * i).to_i16() for i in 0..samples.len()]
+}
+
+test "the header describes mono 16-bit audio at 24 kHz with exact sizes" {
+    let header = wav_header(.Some(1000))
+    assert header.len() == HEADER_BYTES
+    assert header[0..4] == b"RIFF" && header[8..16] == b"WAVEfmt " && header[36..40] == b"data"
+    assert std.bytes.load_u32_le(header, 4) == 1036
+    assert std.bytes.load_u32_le(header, 16) == 16
+    assert std.bytes.load_u16_le(header, 20) == 1
+    assert std.bytes.load_u16_le(header, 22) == 1
+    assert std.bytes.load_u32_le(header, 24) == 24000
+    assert std.bytes.load_u32_le(header, 28) == 48000
+    assert std.bytes.load_u16_le(header, 32) == 2
+    assert std.bytes.load_u16_le(header, 34) == 16
+    assert std.bytes.load_u32_le(header, 40) == 1000
+}
+
+test "a length that is unknown or does not fit is written as unknown" {
+    let largest: u64 = 0xFFFF_FFFF - 37
+    assert std.bytes.load_u32_le(wav_header(.Some(largest)), 40).to_u64() == largest
+    for header in [wav_header(.None), wav_header(.Some(largest + 1)), wav_header(.Some(1 << 40))] {
+        assert std.bytes.load_u32_le(header, 4) == UNKNOWN_LENGTH
+        assert std.bytes.load_u32_le(header, 40) == UNKNOWN_LENGTH
+    }
+}
+
+test "samples are rounded and clamped" {
+    assert pcm_of([0.0, 1.0, -1.0, 0.5, -0.5]) == [0, 32767, -32767, 16384, -16384]
+    assert pcm_of([1.5, -7.0, std.f32.INFINITY, -std.f32.INFINITY]) == [32767, -32767, 32767, -32767]
+}

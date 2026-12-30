@@ -1,0 +1,31 @@
+namespace kokoro
+
+test "every utterance is in exactly one window, in order, within the limit" (seed: u64, mut t: std.Tape) {
+    let tokens: Vec<u64> = []
+    for _ in 0..t.pick(60) {
+        tokens.push(1 + t.pick(512))
+    }
+    let is_first_alone = t.pick(2) == 0
+    let next: u64 = 0
+    for w in windows(tokens, is_first_alone) {
+        let total: u64 = 0
+        for i in w.from..w.to {
+            total += tokens[i]
+        }
+        assert w.from == next && w.to > w.from && total <= TOKENS_PER_WINDOW
+        next = w.to
+    }
+    assert next == tokens.len()
+}
+
+test "streaming synthesizes the first utterance alone and batching does not" {
+    assert windows([10, 10, 10], true) == [Window { from: 0, to: 1 }, Window { from: 1, to: 3 }]
+    assert windows([10, 10, 10], false) == [Window { from: 0, to: 3 }]
+    assert windows([10], true) == [Window { from: 0, to: 1 }]
+}
+
+test "a window is filled exactly to the limit and an oversized utterance stands alone" {
+    let half = TOKENS_PER_WINDOW / 2
+    assert windows([half, half, 1], false) == [Window { from: 0, to: 2 }, Window { from: 2, to: 3 }]
+    assert windows([1, TOKENS_PER_WINDOW + 1, 1], false) == [Window { from: 0, to: 1 }, Window { from: 1, to: 2 }, Window { from: 2, to: 3 }]
+}

@@ -1,0 +1,68 @@
+namespace kokoro_text
+
+const MOST_SOUNDS: u64 = 510
+const MOST_SOUNDS_FOR_FAST_START: u64 = 100
+
+priv fn is_spoken(sound: [u8]) -> bool {
+    std.slice.any(sound, { id => !SILENT[id.to_u64()] })
+}
+
+priv fn clause_end(sound: [u8], from: u64) -> Option<u64> {
+    if !PAUSES[sound[from].to_u64()] {
+        return .None
+    }
+    let end = from + 1
+    let scan_end = std.num.min(sound.len(), from + MOST_SOUNDS + 1)
+    while end < scan_end && (CLOSERS[sound[end].to_u64()] || PAUSES[sound[end].to_u64()]) {
+        end += 1
+    }
+    .Some(end)
+}
+
+priv fn first_clause(sound: [u8]) -> Option<u64> {
+    for at in 0..std.num.min(sound.len(), MOST_SOUNDS) {
+        if clause_end(sound, at) is .Some(end) && end <= MOST_SOUNDS && is_spoken(sound[0..at]) {
+            return .Some(end)
+        }
+    }
+    .None
+}
+
+priv fn longest_piece(sound: [u8]) -> u64 {
+    if sound.len() <= MOST_SOUNDS {
+        return sound.len()
+    }
+    let space: u64 = 0
+    for back in 0..MOST_SOUNDS {
+        let at = MOST_SOUNDS - 1 - back
+        if clause_end(sound, at) is .Some(end) && end <= MOST_SOUNDS && is_spoken(sound[0..at]) {
+            return end
+        }
+        if space == 0 && sound[at] == SPACE_ID {
+            space = at
+        }
+    }
+    if space > 0 { space } else { MOST_SOUNDS }
+}
+
+priv fn split_sounds(sound: [u8], is_first: bool) -> Vec<Range> {
+    let pieces: Vec<Range> = []
+    let from: u64 = 0
+    while from < sound.len() {
+        if sound[from] == SPACE_ID {
+            from += 1
+            continue
+        }
+        let rest = sound[from..]
+        let wants_fast_start = is_first && pieces.len() == 0 && rest.len() > MOST_SOUNDS_FOR_FAST_START
+        let count = if wants_fast_start { first_clause(rest) ?? longest_piece(rest) } else { longest_piece(rest) }
+        let to = from + count
+        let trimmed = to
+        while sound[trimmed - 1] == SPACE_ID {
+            trimmed -= 1
+        }
+        pieces.push(Range { from, to: trimmed })
+        from = to
+    }
+    pieces
+}

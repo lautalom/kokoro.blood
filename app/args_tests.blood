@@ -1,0 +1,54 @@
+namespace kokoro
+
+const PLAIN: [str; 8] = ["--model", "w.bin", "--voice", "af_heart", "--in", "t.txt", "--out", "o.wav"]
+
+priv fn refusal(args: [str]) -> str {
+    try {
+        let _ = parse(args)?
+        "accepted"
+    } catch {
+        Usage { why } => why
+    }
+}
+
+test "the four values are read and the switches default to off" {
+    let job = parse(PLAIN)?
+    assert job.model == "w.bin" && job.voice == "af_heart" && job.text == "t.txt" && job.out == "o.wav"
+    assert !job.is_streamed && !job.is_bench && !job.verifies_weights
+}
+
+test "switches can stand anywhere" {
+    let job = parse(["--stream", "--in", "t", "--bench", "--out", "o", "--model", "w", "--verify-weights", "--voice", "v"])?
+    assert job.is_streamed && job.is_bench && job.verifies_weights
+    assert job.voice == "v"
+}
+
+test "each missing flag is named" {
+    for i in 0..4 {
+        let args: Vec<str> = []
+        for k in 0..PLAIN.len() {
+            if k / 2 != i {
+                args.push(PLAIN[k].clone())
+            }
+        }
+        assert refusal(args) == "${PLAIN[2 * i]} is missing"
+    }
+    assert refusal(PLAIN[0..0]) == "--model is missing"
+}
+
+test "unknown arguments and absent values are refused" {
+    assert refusal(["--speed", "2"]) == "unknown argument --speed"
+    assert refusal(["text.txt"]) == "unknown argument text.txt"
+    assert refusal(["--model"]) == "--model needs a value"
+    assert refusal(["--model", "--voice", "v"]) == "--model needs a value"
+    assert refusal(["--model", ""]) == "--model needs a value"
+}
+
+test "help and version answer only when they stand alone" {
+    assert answer_without_a_job(["--help"]) == .Some(USAGE)
+    assert answer_without_a_job(["--version"]) == .Some("kokoro.blood $VERSION")
+    assert answer_without_a_job([]) == .None
+    assert answer_without_a_job(PLAIN) == .None
+    assert answer_without_a_job(["--version", "--stream"]) == .None
+    assert refusal(["--version", "--stream"]) == "unknown argument --version"
+}

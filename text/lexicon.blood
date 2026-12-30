@@ -1,0 +1,148 @@
+namespace kokoro_text
+
+const LEXICON_MAGIC: [u8; 8] = b"KLEXICO1"
+const OFFSETS_AT: u64 = 16
+
+pub struct BadLexicon {
+    pub at: u64
+}
+
+@derive(Copy, Eq)
+enum Tag {
+    Default
+    Noun
+    Verb
+    Adjective
+    Adverb
+    BeforePause
+    Demonstrative
+    Past
+    Name
+}
+
+@derive(Copy)
+struct Entry {
+    from: u64
+    to: u64
+    is_gold: bool
+}
+
+priv fn tag_code(tag: Tag) -> u8 {
+    match tag {
+        .Default => 0
+        .Noun => 1
+        .Verb => 2
+        .Adjective => 3
+        .Adverb => 4
+        .BeforePause => 5
+        .Demonstrative => 6
+        .Past => 7
+        .Name => 1
+    }
+}
+
+priv fn u32_at(lexicon: [u8], at: u64) -> u64 fails { BadLexicon } {
+    if at > lexicon.len() || lexicon.len() - at < 4 {
+        fail BadLexicon { at }
+    }
+    let value: u64 = 0
+    for i in 0..4 {
+        value |= lexicon[at + i].to_u64() << (8 * i)
+    }
+    value
+}
+
+priv fn byte_at(lexicon: [u8], at: u64) -> u64 fails { BadLexicon } {
+    if at >= lexicon.len() {
+        fail BadLexicon { at }
+    }
+    lexicon[at].to_u64()
+}
+
+priv fn check_lexicon(lexicon: [u8]) fails { BadLexicon } {
+    if lexicon.len() < OFFSETS_AT || lexicon[0..8] != LEXICON_MAGIC[..] {
+        fail BadLexicon { at: 0 }
+    }
+    let records = OFFSETS_AT + 4 * (u32_at(lexicon, 8)? + 1)
+    if records + u32_at(lexicon, 12)? != lexicon.len() {
+        fail BadLexicon { at: 8 }
+    }
+}
+
+priv fn find_exact(lexicon: [u8], word: [u8]) -> Option<Entry> fails { BadLexicon } {
+    let count = u32_at(lexicon, 8)?
+    let records = OFFSETS_AT + 4 * (count + 1)
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = (low + high) / 2
+        let slot = OFFSETS_AT + 4 * middle
+        let key = records + u32_at(lexicon, slot)? + 1
+        let end = records + u32_at(lexicon, slot + 4)?
+        let body = key + byte_at(lexicon, key - 1)?
+        if body >= end || end > lexicon.len() {
+            fail BadLexicon { at: slot }
+        }
+        match std.slice.cmp(lexicon[key..body], word) {
+            .Less => { low = middle + 1 }
+            .Greater => { high = middle }
+            .Equal => { return .Some(Entry { from: body + 1, to: end, is_gold: lexicon[body] == 0 }) }
+        }
+    }
+    .None
+}
+
+priv fn swap_initial_case(word: [u8]) -> Option<Vec<u8>> {
+    if word.len() < 2 || !is_lower(word[1..]) {
+        return .None
+    }
+    let other = word.to_vec()
+    if is_upper_letter(word[0]) {
+        other[0] = word[0] + 32
+    } else if is_lower_letter(word[0]) {
+        other[0] = word[0] - 32
+    } else {
+        return .None
+    }
+    .Some(other)
+}
+
+priv fn find(lexicon: [u8], word: [u8]) -> Option<Entry> fails { BadLexicon } {
+    let exact = find_exact(lexicon, word)?
+    if exact is .Some(entry) && entry.is_gold {
+        return exact
+    }
+    if swap_initial_case(word) is .Some(other) {
+        let swapped = find_exact(lexicon, other)?
+        if swapped is .Some(entry) && (entry.is_gold || exact.is_none()) {
+            return swapped
+        }
+    }
+    exact
+}
+
+priv fn find_gold(lexicon: [u8], word: [u8]) -> Option<Entry> fails { BadLexicon } {
+    let found = find(lexicon, word)?
+    if found is .Some(entry) && entry.is_gold { found } else { .None }
+}
+
+priv fn variant(lexicon: [u8], entry: Entry, tag: Tag) -> Option<Vec<u8>> fails { BadLexicon } {
+    let at = entry.from
+    while at < entry.to {
+        let sound = at + 2
+        let end = sound + byte_at(lexicon, at + 1)?
+        if end > entry.to {
+            fail BadLexicon { at }
+        }
+        if lexicon[at] == tag_code(tag) {
+            for id in lexicon[sound..end] {
+                if !IDS_IN_VOCAB[id.to_u64()] {
+                    fail BadLexicon { at }
+                }
+            }
+            return .Some(lexicon[sound..end].to_vec())
+        }
+        at = end
+    }
+    .None
+}

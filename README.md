@@ -1,0 +1,81 @@
+# kokoro.blood
+
+Kokoro-82M text-to-speech for Apple Silicon. One 637 KB binary written in Blood and Metal, with no Python and no network access.
+
+On an Apple M6 it reads a five-minute chapter at 215 times real time, and the first audio is ready 66 ms after launch. PyTorch on the same GPU reaches 32 times and needs 3.1 seconds. [BENCHMARKS.md](BENCHMARKS.md) has the method, the raw data and the caveats.
+
+## Install
+
+Needs an Apple Silicon Mac with macOS 26 or newer. The weights are a separate 173 MB download.
+
+```sh
+curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v0.1.0/kokoro.blood-0.1.0-macos-arm64.tar.gz | tar xz
+curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin
+echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --out hello.wav
+afplay hello.wav
+```
+
+The first launch takes about half a second longer, because macOS checks the binary and compiles its shaders.
+
+## Use
+
+```
+kokoro.blood --model weights.bin --voice NAME --in text.txt --out out.wav [--stream] [--bench] [--verify-weights]
+```
+
+- Text in, 24 kHz mono 16-bit WAV out. American English only.
+- `--in /dev/stdin` and `--out /dev/stdout` work with pipes.
+- `--stream` writes the first sentence as soon as it is ready, then the rest in order.
+- `--verify-weights` checks every tensor's checksum. The file's structure and index are always checked.
+- `--bench` prints one JSON line of timings to stderr.
+
+Voices: `af_alloy` `af_aoede` `af_bella` `af_heart` `af_jessica` `af_kore` `af_nicole` `af_nova` `af_river` `af_sarah` `af_sky` `am_adam` `am_echo` `am_eric` `am_fenrir` `am_liam` `am_michael` `am_onyx` `am_puck` `am_santa`
+
+Known limits: names missing from the dictionary are guessed by rule and can be wrong, some same-spelling words get the wrong reading ("the dove dove"), and dates such as 10/12/2024 are read as plain numbers.
+
+## No network
+
+Each Blood package lists what it may touch. The app gets files, standard input and output, and the environment. The text and engine packages get nothing. A package that uses the network without declaring it does not compile. The compiler cannot see inside the one native file, `engine/shim.m`, so `tools/check_no_network.sh` checks the finished binary: no socket, DNS, TLS or URL symbols, and it speaks with all network access denied. CI runs that check on every change.
+
+## Build
+
+Needs Blood 0.0.26 and the Xcode Command Line Tools. Full Xcode is not needed.
+
+```
+blood check && blood test
+mkdir -p build && blood build kokoro.main -o build/kokoro.blood
+KOKORO_WEIGHTS=weights.bin tools/check_no_network.sh build/kokoro.blood
+```
+
+## Make weights.bin yourself
+
+The published file comes from these steps, and they reproduce it byte for byte. None of this ships. The tools expect a `.kokoro-dev` folder next to the checkout.
+
+```
+DEV=../.kokoro-dev
+uv venv -p 3.12 $DEV/venv-torch
+uv pip install -p $DEV/venv-torch/bin/python kokoro==0.9.4 soundfile psutil
+mkdir -p $DEV/model/voices
+HF=https://huggingface.co/hexgrad/Kokoro-82M/resolve/main
+curl -fL -o $DEV/model/kokoro-v1_0.pth $HF/kokoro-v1_0.pth
+curl -fL -o $DEV/model/config.json $HF/config.json
+curl -fL -o $DEV/model/voices/af_heart.pt $HF/voices/af_heart.pt
+curl -fL -o $DEV/model/voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+$DEV/venv-torch/bin/python tools/export_weights.py
+```
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `text/` | normalization, sentence splitting and pronunciation, pure Blood |
+| `engine/` | the model in Blood, plus the Metal kernels and the only native code (`shim.m`) |
+| `app/` | command line and WAV output |
+| `tools/` | weight exporter, PyTorch reference, no-network check |
+| `bench/` | benchmark harness and audio checks |
+| `video/` | the launch video, in Remotion |
+| `docs/CONTRACT.md` | file format and the rules the parts agree on |
+
+## License
+
+Apache-2.0. The weights and the pronunciation dictionary are Apache-2.0 works by hexgrad; [NOTICE](NOTICE) lists every source. Pull requests are closed automatically; [CONTRIBUTING.md](CONTRIBUTING.md) says what helps instead.

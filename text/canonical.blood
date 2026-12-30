@@ -1,0 +1,81 @@
+namespace kokoro_text
+
+const OPEN_QUOTE: u8 = 1
+const CLOSE_QUOTE: u8 = 2
+const LONG_DASH: u8 = 3
+const ELLIPSIS: u8 = 4
+const RANGE_DASH: u8 = 5
+const POUND: u8 = 6
+const EURO: u8 = 7
+const YEN: u8 = 11
+const RUPEE: u8 = 12
+const PARAGRAPH: u8 = '\n'
+
+const ACCENTED: str = "ÀÁÂÃÄÅĀĂĄàáâãäåāăąÇĆĈĊČçćĉċčĎĐďđÈÉÊËĒĔĖĘĚèéêëēĕėęěĜĞĠĢĝğġģĤĦĥħÌÍÎÏĨĪĬĮİìíîïĩīĭįıĴĵĶķĹĻĽĿŁĺļľŀłÑŃŅŇñńņňÒÓÔÕÖØŌŎŐòóôõöøōŏőŔŖŘŕŗřŚŜŞŠșśŝşšȘŢŤŦțţťŧȚÙÚÛÜŨŪŬŮŰŲùúûüũūŭůűųŴŵÝŶŸýÿŷŹŻŽźżž"
+const UNACCENTED: [u8; 178] = b"AAAAAAAAAaaaaaaaaaCCCCCcccccDDddEEEEEEEEEeeeeeeeeeGGGGggggHHhhIIIIIIIIIiiiiiiiiiJjKkLLLLLlllllNNNNnnnnOOOOOOOOOoooooooooRRRrrrSSSSsssssSTTTttttTUUUUUUUUUUuuuuuuuuuuWwYYYyyyZZZzzz"
+
+const SPELLED_OUT: [(u32, str); 46] = [
+    (0x2018, "'"), (0x2019, "'"), (0x201B, "'"), (0x2032, "'"), (0x60, "'"), (0xB4, "'"), (0x2BC, "'"),
+    (0x201C, "\x01"), (0x201E, "\x01"), (0x201F, "\x01"), (0xAB, "\x01"), (0x201D, "\x02"), (0xBB, "\x02"),
+    (0x2014, "\x03"), (0x2015, "\x03"), (0x2E3A, "\x03"), (0x2026, "\x04"), (0x2013, "\x05"),
+    (0x2010, "-"), (0x2011, "-"), (0x2212, "-"),
+    (0xA3, "\x06"), (0x20AC, "\x07"), (0xA5, "\x0b"), (0x20B9, "\x0c"), (0xA2, " cents "),
+    (0xB0, "deg"), (0xD7, " times "), (0xF7, " divided by "), (0xB1, " plus or minus "), (0x2248, " approximately "),
+    (0xBD, " 1/2"), (0xBC, " 1/4"), (0xBE, " 3/4"), (0x2153, " 1/3"), (0x2154, " 2/3"),
+    (0xB2, " squared"), (0xB3, " cubed"), (0xDF, "ss"), (0xC6, "Ae"), (0xE6, "ae"), (0x152, "Oe"), (0x153, "oe"),
+    (0x3002, ". "), (0xFB01, "fi"), (0xFB02, "fl"),
+]
+
+priv fn plain_letter(c: u32) -> Option<u8> {
+    let at: u64 = 0
+    for accented in ACCENTED.chars() {
+        if accented == c {
+            return .Some(UNACCENTED[at])
+        }
+        at += 1
+    }
+    .None
+}
+
+priv fn is_invisible(c: u32) -> bool {
+    c == 0xAD || (c >= 0x200B && c <= 0x200D) || c == 0x2060 || c == 0xFEFF || (c >= 0x300 && c <= 0x36F) || (c >= 0xFE00 && c <= 0xFE0F)
+}
+
+priv fn push_canonical_char(mut out: Vec<u8>, c: u32) {
+    if c != 0x60 && c >= 0x20 && c < 0x7F {
+        out.push(c.to_u8())
+        return
+    }
+    if c >= 0xFF01 && c <= 0xFF5E {
+        out.push((c - 0xFEE0).to_u8())
+        return
+    }
+    if is_invisible(c) {
+        return
+    }
+    for pair in SPELLED_OUT {
+        if pair.0 == c {
+            out.push_str(pair.1)
+            return
+        }
+    }
+    out.push(plain_letter(c) ?? ' ')
+}
+
+priv fn canonical(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let is_blank_line = false
+    for c in text.chars() {
+        if c == '\n' {
+            if is_blank_line {
+                out.push(PARAGRAPH)
+            }
+            out.push(' ')
+            is_blank_line = true
+        } else {
+            is_blank_line = is_blank_line && (c == ' ' || c == '\t' || c == '\r')
+            push_canonical_char(mut out, c)
+        }
+    }
+    out
+}

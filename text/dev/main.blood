@@ -1,0 +1,37 @@
+namespace kokoro_text_dev
+
+priv fn write_sounds(args: [str]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, kokoro_text.BadLexicon } {
+    let lexicon = std.sys.Fs.read(args[0])?
+    let out: str = ""
+    for line in std.sys.Fs.read_text(args[1])?.lines() {
+        let spoken: Vec<str> = []
+        for utterance in kokoro_text.utterances(line, lexicon)? {
+            spoken.push(kokoro_text.spelled_sounds(utterance.tokens))
+        }
+        out.push(std.text.join(spoken, " "))
+        out.push("\n")
+    }
+    std.sys.Fs.write_atomic(args[2], out)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            return complain("usage: kokoro_text_dev LEXICON SENTENCES SOUNDS_OUT")
+        }
+        try {
+            write_sounds(args)?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => complain("$path: $kind")
+            std.Malformed { at } => complain("${args[1]}: not UTF-8 at byte $at")
+            kokoro_text.BadLexicon { at } => complain("${args[0]}: bad lexicon at byte $at")
+        }
+    }
+}
+
+priv fn complain(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("kokoro_text_dev: $text")
+    1
+}

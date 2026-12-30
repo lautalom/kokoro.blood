@@ -1,0 +1,28 @@
+namespace kokoro
+
+const TOKENS_PER_WINDOW: u64 = 1024
+
+@derive(Copy, Eq)
+struct Window {
+    from: u64
+    to: u64
+}
+
+priv fn windows(token_counts: [u64], is_first_alone: bool) -> Vec<Window> {
+    let out: Vec<Window> = []
+    let from: u64 = 0
+    let tokens: u64 = 0
+    for i in 0..token_counts.len() {
+        let is_full = tokens + token_counts[i] > TOKENS_PER_WINDOW || (is_first_alone && i == 1)
+        if i > from && is_full {
+            out.push(Window { from, to: i })
+            from = i
+            tokens = 0
+        }
+        tokens += token_counts[i]
+    }
+    if token_counts.len() > 0 {
+        out.push(Window { from, to: token_counts.len() })
+    }
+    out
+}

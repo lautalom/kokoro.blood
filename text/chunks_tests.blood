@@ -1,0 +1,61 @@
+namespace kokoro_text
+
+priv fn repeated(sound: str, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..count {
+        push_sounds(mut out, sound)
+    }
+    out
+}
+
+test "a sentence within the limit stays whole" {
+    assert split_sounds(repeated("a", 510), false).len() == 1
+    assert split_sounds(repeated("a", 511), false).len() == 2
+}
+
+test "a long sentence splits at its last clause that fits" {
+    let sound = repeated("ab ", 100)
+    push_sounds(mut sound, "ab, ")
+    let clause = sound.len() - 1
+    sound.push_bytes(repeated("ab ", 200))
+    let pieces = split_sounds(sound, false)
+    assert pieces[0].from == 0 && pieces[0].to == clause
+}
+
+test "without a clause it splits at a space" {
+    let pieces = split_sounds(repeated("abc ", 300), false)
+    assert pieces[0].to == 507
+    assert pieces[1].from == 508
+}
+
+test "only a long first sentence is cut at its first clause" {
+    let long = sounds("ab, cd, ")
+    long.push_bytes(repeated("ab ", 60))
+    assert split_sounds(long, true)[0].to == 3
+    assert split_sounds(long, false).len() == 1
+    assert split_sounds(sounds("ab, cd, ef"), true).len() == 1
+}
+
+test "a closing quote stays with its clause" {
+    let long = sounds("“ab,” cd ")
+    long.push_bytes(repeated("ab ", 60))
+    assert split_sounds(long, true)[0].to == 5
+}
+
+test "pieces respect the limit, keep order and lose only spaces" (seed: u64, mut t: std.Tape) {
+    let parts = ["a", "b", " ", "abcdefgh", ",", ". ", "—", "”", "“", std.text.repeat("ab", 300)]
+    for _ in 0..4 {
+        let sound: Vec<u8> = []
+        for _ in 0..t.pick(20) {
+            push_sounds(mut sound, parts[t.pick(parts.len())])
+        }
+        let reached: u64 = 0
+        for piece in split_sounds(sound, t.pick(2) == 0) {
+            assert piece.to > piece.from && piece.to - piece.from <= MOST_SOUNDS
+            assert std.slice.all(sound[reached..piece.from], { id => id == SPACE_ID })
+            reached = piece.to
+        }
+        assert std.slice.all(sound[reached..], { id => id == SPACE_ID })
+    }
+}
+

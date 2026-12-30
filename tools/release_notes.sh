@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+
+version=$1
+cd "$(dirname "$0")/.."
+changes=$(awk -v heading="## [$version]" 'index($0, "## [") == 1 { inside = index($0, heading) == 1; next } inside' CHANGELOG.md)
+if [ -z "${changes//[[:space:]]/}" ]; then
+    echo "CHANGELOG.md has no section for $version" >&2
+    exit 1
+fi
+echo "$changes"
+cat <<NOTES
+
+## Install
+
+Needs an Apple Silicon Mac with macOS 26 or newer. The weights are a separate download, 173 MB, and stay the same between versions.
+
+\`\`\`sh
+curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v$version/kokoro.blood-$version-macos-arm64.tar.gz | tar xz
+curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin
+echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --out hello.wav
+afplay hello.wav
+\`\`\`
+
+\`SHA256SUMS.txt\` covers both files. The binary is not notarized. If you download it with a browser, macOS blocks it until you run \`xattr -d com.apple.quarantine kokoro.blood\`.
+NOTES

@@ -1,0 +1,108 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  scope:
+    name: scope
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - name: Decide whether the Mac job is needed
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          code=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --jq '.[] | .filename, .previous_filename // empty')"
+            if [[ -n "$changed" ]] && ! grep -qvE '^(docs/|video/|[^/]+\.md$|LICENSE$|NOTICE$)' <<<"$changed"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+  mac:
+    name: mac
+    needs: [scope]
+    if: needs.scope.outputs.code == 'true'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install Blood and the weights
+        uses: ./.github/actions/setup
+        with:
+          token: ${{ github.token }}
+
+      - name: Check, test and build
+        run: |
+          blood check
+          blood test
+          mkdir -p build
+          blood build kokoro.main -o build/kokoro.blood
+          build/kokoro.blood --version
+
+      - name: Speak on this Mac's GPU without network access
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          sw_vers -productVersion
+          tools/check_no_network.sh build/kokoro.blood
+          build/kokoro.blood --model weights.bin --voice af_heart --in bench/inputs/article.txt --out article.wav --verify-weights --bench
+
+      - name: Keep the audio (actions/upload-artifact v4)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: article
+          path: article.wav
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Install Python 3.12 (actions/setup-python v5)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Test the benchmark harness
+        working-directory: bench
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet numpy==2.6.0
+          python3 -m unittest test_bench
+
+  ci-pass:
+    name: ci-pass
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [scope, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the results of the other jobs
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          CODE: ${{ needs.scope.outputs.code }}
+          MAC: ${{ needs.mac.result }}
+        run: |
+          echo "scope=$SCOPE code=$CODE mac=$MAC"
+          [[ "$SCOPE" == success ]]
+          [[ "$CODE/$MAC" == true/success || "$CODE/$MAC" == false/skipped ]]

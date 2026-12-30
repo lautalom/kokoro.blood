@@ -1,0 +1,9 @@
+Package {
+    name: "kokoro"
+    entry: "kokoro.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "kokoro_engine", source: .Path { path: "../engine" }, allow_ffi: true },
+        Dep { name: "kokoro_text", source: .Path { path: "../text" } },
+    ]
+}

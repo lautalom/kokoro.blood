@@ -1,0 +1,106 @@
+namespace kokoro_text
+
+const NUMBERED_THINGS: str = "war wars chapter chapters part parts book books volume volumes act acts scene section article title appendix figure table phase type stage class psalm sonnet canto bowl"
+const RULERS: str = "king queen pope emperor empress tsar czar sultan pharaoh louis henry elizabeth george edward charles james william richard philip felipe paul john pius benedict leo gregory alexander nicholas catherine frederick napoleon francis ferdinand peter ivan victor innocent clement urban julius sixtus boniface haakon harald christian gustav carl olav ramses ramesses ptolemy cleopatra constantine otto albert leopold umberto emmanuel emanuel mary margaret juan carlos rainier mehmed murad suleiman selim darius xerxes artaxerxes thutmose amenhotep wilhelm joseph theodore basil justinian"
+const WORDS_IN_A_LONG_NAME: u64 = 3
+const ALSO_COMMON_INITIALS: str = "IV XX XXX"
+const NUMERALS: [(str, u64); 9] = [("C", 100), ("XC", 90), ("L", 50), ("XL", 40), ("X", 10), ("IX", 9), ("V", 5), ("IV", 4), ("I", 1)]
+
+priv fn roman(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let rest = value
+    for numeral in NUMERALS {
+        while rest >= numeral.1 {
+            out.push_str(numeral.0)
+            rest -= numeral.1
+        }
+    }
+    out
+}
+
+priv fn roman_value(text: [u8]) -> Option<u64> {
+    let value: u64 = 0
+    let at: u64 = 0
+    for numeral in NUMERALS {
+        while starts_with(text[at..], numeral.0) {
+            value += numeral.1
+            at += numeral.0.len()
+        }
+    }
+    if at > 0 && at == text.len() && roman(value) == text { .Some(value) } else { .None }
+}
+
+priv fn word_before(tokens: Vec<Token>, back: u64) -> Vec<u8> {
+    if tokens.len() < back {
+        return []
+    }
+    for token in tokens[tokens.len() - back..] {
+        if token.is_mark {
+            return []
+        }
+    }
+    tokens[tokens.len() - back].text.clone()
+}
+
+priv fn follows_ruler(tokens: Vec<Token>) -> bool {
+    for back in 1..=WORDS_IN_A_LONG_NAME {
+        if listed(RULERS, lowered(word_before(tokens, back))) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn roman_words(tokens: Vec<Token>, numeral: [u8]) -> str {
+    let upper: Vec<u8> = []
+    for c in numeral {
+        upper.push(if is_lower_letter(c) { c - 32 } else { c })
+    }
+    let .Some(n) = roman_value(upper) else { return "" }
+    let is_written_upper = is_upper(numeral)
+    if !is_written_upper && !is_lower(numeral) {
+        return ""
+    }
+    let before = word_before(tokens, 1)
+    if n == 1 {
+        let is_world_war = listed("war", lowered(before)) && listed("world", lowered(word_before(tokens, 2)))
+        return if is_world_war { "one" } else { "" }
+    }
+    if numeral.len() < 2 {
+        return ""
+    }
+    if listed(NUMBERED_THINGS, lowered(before)) {
+        return cardinal(n)
+    }
+    if has_byte(upper, 'L') || has_byte(upper, 'C') {
+        return ""
+    }
+    if follows_ruler(tokens) {
+        return "the ${ordinal(n)}"
+    }
+    let is_in_a_title = tokens.len() > 1 && before.len() > 0 && is_upper_letter(before[0]) && !is_upper(before)
+    let is_clear = !listed(ALSO_COMMON_INITIALS, upper) || (is_in_a_title && n == 4)
+    if is_written_upper && is_clear { cardinal(n) } else { "" }
+}
+
+priv fn say_roman(mut speech: Speech, text: [u8]) -> bool {
+    let end = letters_end(text, 0)
+    let tail = text[end..]
+    let is_possessive = listed("'s", tail)
+    let is_compound = tail.len() > 1 && tail[0] == '-'
+    if end == 0 || !(tail.len() == 0 || is_possessive || is_compound) {
+        return false
+    }
+    let words = roman_words(speech.tokens, text[0..end])
+    if words.len() == 0 {
+        return false
+    }
+    if is_possessive {
+        words.push("'s")
+    }
+    say(mut speech, words)
+    if is_compound {
+        say_plain_core(mut speech, tail[1..])
+    }
+    true
+}

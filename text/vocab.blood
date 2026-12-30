@@ -1,0 +1,81 @@
+namespace kokoro_text
+
+const SYMBOLS: str = ";:,.!?—…\"()“” ̃ʣʥʦʨᵝꭧAIOQSTWYᵊabcdefhijklmnopqrstuvwxyzɑɐɒæβɔɕçɖðʤəɚɛɜɟɡɥɨɪʝɯɰŋɳɲɴøɸθœɹɾɻʁɽʂʃʈʧʊʋʌɣɤχʎʒʔˈˌːʰʲ↓→↗↘ᵻ"
+
+const SYMBOL_IDS: [u8; 114] = [
+    1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, 31, 33, 35, 36, 39, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+    71, 72, 75, 76, 77, 78, 80, 81, 82, 83, 85, 86, 87, 90, 92, 99, 101, 102, 103,
+    110, 111, 112, 113, 114, 115, 116, 118, 119, 120, 123, 125, 126, 128, 129, 130, 131, 132, 133,
+    135, 136, 138, 139, 140, 142, 143, 147, 148, 156, 157, 158, 162, 164, 169, 171, 172, 173, 177,
+]
+
+const IDS_IN_VOCAB: [bool; 256] = known_ids()
+const PRIMARY_STRESS: u8 = 156
+const SECONDARY_STRESS: u8 = 157
+const SPACE_ID: u8 = 16
+const SYLLABIC_SCHWA: u8 = 42
+
+const VOWELS: [bool; 256] = ids_in("AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ")
+const CONSONANTS: [bool; 256] = ids_in("bdfhjklmnpstvwzðŋɡɹɾʃʒʤʧθ")
+const PAUSES: [bool; 256] = ids_in(";:,.!?—…")
+const CLOSERS: [bool; 256] = ids_in(")”")
+const SILENT: [bool; 256] = ids_in(" ;:,.!?—…\"()“”")
+
+priv fn known_ids() -> [bool; 256] {
+    let known: [bool; 256] = [false; 256]
+    for id in SYMBOL_IDS {
+        known[id.to_u64()] = true
+    }
+    known
+}
+
+priv fn ids_in(symbols: str) -> [bool; 256] {
+    let members: [bool; 256] = [false; 256]
+    for c in symbols.chars() {
+        if id_of(c) is .Some(id) {
+            members[id.to_u64()] = true
+        }
+    }
+    members
+}
+
+pub fn id_of(symbol: u32) -> Option<u8> {
+    let at: u64 = 0
+    for c in SYMBOLS.chars() {
+        if c == symbol {
+            return .Some(SYMBOL_IDS[at])
+        }
+        at += 1
+    }
+    .None
+}
+
+priv fn push_sounds(mut out: Vec<u8>, sounds: str) {
+    for c in sounds.chars() {
+        if id_of(c) is .Some(id) {
+            out.push(id)
+        }
+    }
+}
+
+priv fn sounds(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_sounds(mut out, text)
+    out
+}
+
+pub fn spelled_sounds(tokens: [u32]) -> str {
+    let out: str = ""
+    for token in tokens {
+        let at: u64 = 0
+        for c in SYMBOLS.chars() {
+            if SYMBOL_IDS[at].to_u32() == token {
+                out.push(std.text.from_scalar(c))
+            }
+            at += 1
+        }
+    }
+    out
+}

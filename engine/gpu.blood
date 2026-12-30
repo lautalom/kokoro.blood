@@ -1,0 +1,72 @@
+namespace kokoro_engine.gpu
+
+const MESSAGE_CAPACITY: u64 = 4096
+
+@repr(C) @derive(Copy)
+pub struct Dispatch {
+    pub pipeline: u32
+    pub needs_barrier: u32
+    pub counts_threads: u32
+    pub slot_count: u32
+    pub grid: [u32; 2]
+    pub group: [u32; 2]
+    pub scratch_bytes: u32
+    pub args_bytes: u32
+    pub in_arena: [u32; 9]
+    pub args: [u32; 16]
+    pub reserved: u32
+    pub offset: [u64; 9]
+}
+
+pub extern service Shim {
+    fn open(mapped: [u8], mut handle: u64, mut message: [u8]) -> i32 = "kb_open"
+    fn pipelines(handle: u64, names: [u8], mut message: [u8]) -> i32 = "kb_pipelines"
+    fn reserve(handle: u64, bytes: u64, kept_bytes: u64, mut message: [u8]) -> i32 = "kb_reserve"
+    fn write(handle: u64, offset: u64, from: [u32]) = "kb_write"
+    fn read(handle: u64, offset: u64, mut to: [f32]) = "kb_read"
+    fn run(handle: u64, list: [Dispatch], mut message: [u8]) -> i32 = "kb_run"
+    fn close(handle: u64) = "kb_close"
+}
+
+priv fn checked(status: i32, message: Vec<u8>) fails { kokoro_engine.Error } {
+    if status < 0 {
+        fail .Gpu(std.text.from_utf8_lossy(message[0..(-status).to_u64()]))
+    }
+}
+
+priv fn message_buffer() -> Vec<u8> {
+    Vec.filled(MESSAGE_CAPACITY, 0)
+}
+
+pub fn open(mapped: [u8], kernels: str) -> u64 needs { Shim } fails { kokoro_engine.Error } {
+    let message = message_buffer()
+    let handle: u64 = 0
+    checked(Shim.open(mapped, mut handle, mut message), message)?
+    errdefer Shim.close(handle)
+    checked(Shim.pipelines(handle, kernels, mut message), message)?
+    handle
+}
+
+pub fn reserve(handle: u64, bytes: u64, kept_bytes: u64) needs { Shim } fails { kokoro_engine.Error } {
+    let message = message_buffer()
+    checked(Shim.reserve(handle, bytes, kept_bytes, mut message), message)?
+}
+
+pub fn write(handle: u64, offset: u64, words: [u32]) needs { Shim } {
+    Shim.write(handle, offset, words)
+}
+
+pub fn read(handle: u64, offset: u64, count: u64) -> Vec<f32> needs { Shim } {
+    let out: Vec<f32> = Vec.filled(count, 0.0)
+    Shim.read(handle, offset, mut out)
+    out
+}
+
+pub fn run(handle: u64, list: [Dispatch]) needs { Shim } fails { kokoro_engine.Error } {
+    let message = message_buffer()
+    checked(Shim.run(handle, list, mut message), message)?
+}
+
+pub fn close(handle: u64) needs { Shim } {
+    Shim.close(handle)
+}

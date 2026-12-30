@@ -1,0 +1,132 @@
+namespace kokoro_text
+
+priv fn spoken_words(text: str) -> str {
+    let out: str = ""
+    for token in tokens_of(canonical(text)) {
+        if token.is_mark {
+            out.push(spelled_sounds([token.text[0].to_u32()]))
+        } else {
+            out.push(token.text.to_str() ?? "?")
+        }
+        if token.is_spaced {
+            out.push(" ")
+        }
+    }
+    out.trim()
+}
+
+test "cardinals" {
+    assert cardinal(0) == "zero"
+    assert cardinal(15) == "fifteen"
+    assert cardinal(100) == "one hundred"
+    assert cardinal(1_250) == "one thousand two hundred fifty"
+    assert cardinal(1_000_001) == "one million one"
+    assert cardinal(999_999_999_999_999_999).starts_with("nine hundred ninety nine quadrillion")
+}
+
+test "ordinals and years" {
+    assert ordinal(1) == "first"
+    assert ordinal(12) == "twelfth"
+    assert ordinal(20) == "twentieth"
+    assert ordinal(121) == "one hundred twenty first"
+    assert year(1987) == "nineteen eighty seven"
+    assert year(1905) == "nineteen oh five"
+    assert year(1900) == "nineteen hundred"
+    assert year(2005) == "two thousand five"
+    assert year(2024) == "twenty twenty four"
+}
+
+test "numbers in text" {
+    assert spoken_words("47 floors and 1,250 windows") == "forty seven floors and one thousand two hundred fifty windows"
+    assert spoken_words("the 3rd, 1990s, '90s") == "the third, nineteen nineties, nineties"
+    assert spoken_words("3.14 and .5") == "three point one four and point five"
+    assert spoken_words("-15 or −3.5") == "minus fifteen or minus three point five"
+    assert spoken_words("10–20 and 5-10") == "ten to twenty and five to ten"
+    assert spoken_words("COVID-19, 221B, 3D") == "COVID nineteen, two hundred twenty one B, three D"
+    assert spoken_words("call 555-1234") == "call five five five one two three four"
+    assert spoken_words("2½ cups, 1/2 cup") == "two and a half cups, one half cup"
+    assert spoken_words("007") == "zero zero seven"
+}
+
+test "money" {
+    assert spoken_words("$5.99") == "five dollars and ninety nine cents"
+    assert spoken_words("$1 or £300 or €45") == "one dollar or three hundred pounds or forty five euros"
+    assert spoken_words("$0.50") == "fifty cents"
+    assert spoken_words("$12 million, $1.7 trillion.") == "twelve million dollars, one point seven trillion dollars."
+    assert spoken_words("$2.5M") == "two point five million dollars"
+    assert spoken_words("$5-$10") == "five dollars to ten dollars"
+}
+
+test "times, units and percent" {
+    assert spoken_words("3:45 p.m.") == "three forty five p.m."
+    assert spoken_words("at 6:30pm we") == "at six thirty p.m we"
+    assert spoken_words("at 9:05 or 9:00") == "at nine oh five or nine o'clock"
+    assert spoken_words("75% of 5 km") == "seventy five percent of five kilometers"
+    assert spoken_words("a 1 kg bag, 24GB") == "a one kilogram bag, twenty four gigabytes"
+    assert spoken_words("37°C") == "thirty seven degrees Celsius"
+    assert spoken_words("60 mph") == "sixty miles per hour"
+}
+
+test "abbreviations, initialisms and symbols" {
+    assert spoken_words("Mr. Lee and Dr. Fox") == "Mr. Lee and Doctor Fox"
+    assert spoken_words("St. Mark on Baker St. in") == "Saint Mark on Baker Street in"
+    assert spoken_words("e.g. milk, etc.") == "for example milk, etc.."
+    assert spoken_words("the U.S. army") == "the U.S. army"
+    assert spoken_words("No. 5") == "No. five"
+    assert spoken_words("R&D & me @ home") == "R and D and me at home"
+    assert spoken_words("bob@example.com") == "bob at example dot com"
+    assert spoken_words("https://a.io/b") == "a dot io slash b"
+}
+
+test "quotes, dashes and ellipses use marks the model knows" {
+    assert spoken_words("\"Hi,\" he said") == "“Hi,” he said"
+    assert spoken_words("«Hi» „Hi‟") == "“Hi” “Hi”"
+    assert spoken_words("'Stop,' he said") == "“Stop,” he said"
+    assert spoken_words("the dogs' dinner") == "the dogs dinner"
+    assert spoken_words("wait -- here – now") == "wait — here — now"
+    assert spoken_words("this—that") == "this—that"
+    assert spoken_words("well… yes...") == "well… yes..."
+    assert spoken_words("(see [this])") == "(see (this))"
+    assert spoken_words("don’t") == "don't"
+}
+
+test "accents fold and unknown scripts are skipped" {
+    assert spoken_words("café Zürich") == "cafe Zurich"
+    assert spoken_words("hi 🙂 你好 there") == "hi there"
+}
+
+test "a shouted sentence is read as words" {
+    assert spoken_words("STOP THAT") == "stop that"
+    assert spoken_words("NASA") == "NASA"
+}
+
+test "Roman numerals are read as numbers" {
+    assert spoken_words("World War I and World War II ended.") == "World War one and World War two ended."
+    assert spoken_words("Wars I and II") == "Wars I and two"
+    assert spoken_words("Chapter XIV, Act III, part ii") == "Chapter fourteen, Act three, part two"
+    assert spoken_words("Super Bowl XLII and type II") == "Super Bowl forty two and type two"
+    assert spoken_words("Rocky III or Final Fantasy IV") == "Rocky three or Final Fantasy four"
+    assert spoken_words("World War II-era planes, World War II's end") == "World War two era planes, World War two's end"
+    assert spoken_words("CHAPTER VII") == "chapter seven"
+}
+
+test "Roman numerals after a ruler's name are ordinals" {
+    assert spoken_words("Louis XIV met Henry VIII") == "Louis the fourteenth met Henry the eighth"
+    assert spoken_words("Pope John Paul II's visit") == "Pope John Paul the second's visit"
+    assert spoken_words("King Abdullah II") == "King Abdullah the second"
+}
+
+test "initialisms that look like Roman numerals stay letters" {
+    for text in ["Washington DC", "John Smith MD", "an IV drip", "An IV drip", "a CD", "size XL", "my CV", "MC Hammer", "XX chromosomes", "Malcolm X", "Mary and I", "the vi editor", "a MIX", "King Xi", "Part of DC", "Then I left", "Chapter CD"] {
+        assert spoken_words(text) == text
+    }
+}
+
+test "every numeral up to three hundred ninety nine reads back" {
+    for n in 1..=399 {
+        assert roman_value(roman(n)) == .Some(n)
+    }
+    for text in ["IIII", "VV", "IC", "XXL", "CIVIL", "", "VIX"] {
+        assert roman_value(text).is_none()
+    }
+}

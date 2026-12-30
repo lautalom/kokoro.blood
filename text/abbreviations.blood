@@ -1,0 +1,85 @@
+namespace kokoro_text
+
+@derive(Copy, Eq)
+enum Ending {
+    NeverEndsSentence
+    MayEndSentence
+}
+
+struct Abbreviation {
+    short: str
+    words: str
+    ending: Ending
+    needs_capital: bool
+}
+
+const SENTENCE_STARTERS: str = "a an the he she it they we you i this that these those there here his her its their our my your but and or so if in on at as for from when while after before then what who why how where not no yes one some many most all both each every now later meanwhile however"
+
+priv fn title(move short: str, move words: str) -> Abbreviation {
+    Abbreviation { short, words, ending: .NeverEndsSentence, needs_capital: true }
+}
+
+priv fn inner(move short: str, move words: str) -> Abbreviation {
+    Abbreviation { short, words, ending: .NeverEndsSentence, needs_capital: false }
+}
+
+priv fn final_name(move short: str, move words: str) -> Abbreviation {
+    Abbreviation { short, words, ending: .MayEndSentence, needs_capital: true }
+}
+
+const ABBREVIATIONS: [Abbreviation; 54] = [
+    title("mr", "Mr."), title("mrs", "Mrs."), title("ms", "Ms."), title("dr", "Doctor"), title("st", "Saint"),
+    title("prof", "Professor"), title("rev", "Reverend"), title("gen", "General"), title("sen", "Senator"),
+    title("rep", "Representative"), title("gov", "Governor"), title("capt", "Captain"), title("lt", "Lieutenant"),
+    title("col", "Colonel"), title("sgt", "Sergeant"), title("cpl", "Corporal"), title("maj", "Major"),
+    title("hon", "Honorable"), title("pres", "President"), title("supt", "Superintendent"), title("mt", "Mount"),
+    title("ft", "Fort"),
+    inner("vs", "versus"), inner("e.g", "for example"), inner("i.e", "that is"), inner("approx", "approximately"),
+    inner("vol", "volume"), inner("pp", "pages"), inner("fig", "figure"), inner("dept", "department"),
+    Abbreviation { short: "etc", words: "etc.", ending: .MayEndSentence, needs_capital: false },
+    Abbreviation { short: "al", words: "al", ending: .MayEndSentence, needs_capital: false },
+    Abbreviation { short: "ph.d", words: "PHD", ending: .MayEndSentence, needs_capital: true },
+    final_name("esq", "Esquire"), final_name("jr", "Junior"), final_name("sr", "Senior"),
+    final_name("inc", "Inc"), final_name("ltd", "Limited"), final_name("corp", "Corp"),
+    final_name("co", "Company"), final_name("ave", "Avenue"), final_name("blvd", "Boulevard"), final_name("rd", "Road"),
+    title("jan", "January"), title("feb", "February"), title("mar", "March"), title("apr", "April"),
+    title("aug", "August"), title("sep", "September"), title("sept", "September"), title("oct", "October"),
+    title("nov", "November"), title("dec", "December"), title("no", "No."),
+]
+
+priv fn abbreviation_index(word: [u8], next: [u8]) -> Option<u64> {
+    if !ends_with(word, ".") {
+        return .None
+    }
+    let short = lowered(word[0..word.len() - 1])
+    if listed("no fig vol pp", short) && !(next.len() > 0 && is_digit(next[0])) {
+        return .None
+    }
+    for i in 0..ABBREVIATIONS.len() {
+        if listed(ABBREVIATIONS[i].short, short) && (!ABBREVIATIONS[i].needs_capital || is_upper_letter(word[0])) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn is_initial(word: [u8]) -> bool {
+    word.len() == 2 && is_upper_letter(word[0]) && word[1] == '.'
+}
+
+priv fn period_belongs_to_word(word: [u8], next: [u8]) -> bool {
+    if abbreviation_index(word, next).is_some() || is_initial(word) {
+        return true
+    }
+    ends_with(word, ".") && is_initialism(word)
+}
+
+priv fn period_ends_sentence(word: [u8], next: [u8]) -> bool {
+    if !period_belongs_to_word(word, next) {
+        return true
+    }
+    if abbreviation_index(word, next) is .Some(i) && ABBREVIATIONS[i].ending == .NeverEndsSentence {
+        return false
+    }
+    next.len() > 0 && is_upper_letter(next[0]) && listed(SENTENCE_STARTERS, lowered(next))
+}
