@@ -13,7 +13,7 @@ cat <<NOTES
 
 ## Install
 
-Needs an Apple Silicon Mac with macOS 26 or newer. The weights are a separate download, 173 MB, and stay the same between versions.
+Needs a Mac with an M1 or newer and macOS 26 or newer. The weights are a separate download, 173 MB, and stay the same between versions.
 
 \`\`\`sh
 curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v$version/kokoro.blood-$version-macos-arm64.tar.gz | tar xz

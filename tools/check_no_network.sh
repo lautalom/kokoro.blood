@@ -1,8 +1,13 @@
 #!/bin/bash
 set -u
 
+speaks=yes
+if [ "${1:-}" = --without-speaking ]; then
+    speaks=no
+    shift
+fi
 if [ $# -ne 1 ] || [ ! -x "$1" ]; then
-    echo "usage: $0 BINARY" >&2
+    echo "usage: $0 [--without-speaking] BINARY" >&2
     exit 2
 fi
 
@@ -41,14 +46,18 @@ report "imports no socket, DNS, CFNetwork, Network.framework, NSURL or TLS symbo
 linked=$(otool -L "$binary" | tail -n +2)
 report "links no networking library" "$(echo "$linked" | grep -Ei 'cfnetwork|network\.framework|networkextension|libnetwork|libresolv|libcurl|libssl|libcrypto|libtls|security\.framework|systemconfiguration|webkit|multipeer|libdns')"
 
-echo "The night train leaves at nine." > "$scratch/text.txt"
-said=$(sandbox-exec -p '(version 1)(allow default)(deny network*)' "$binary" --model "$weights" --voice af_heart --in "$scratch/text.txt" --out "$scratch/out.wav" 2>&1)
-status=$?
-bytes=$(stat -f %z "$scratch/out.wav" 2>/dev/null || echo 0)
-if [ $status -eq 0 ] && [ "$bytes" -gt 48000 ]; then
-    report "synthesizes with all network access denied ($bytes bytes of audio)" ""
+if [ $speaks = yes ]; then
+    echo "The night train leaves at nine." > "$scratch/text.txt"
+    said=$(sandbox-exec -p '(version 1)(allow default)(deny network*)' "$binary" --model "$weights" --voice af_heart --in "$scratch/text.txt" --out "$scratch/out.wav" 2>&1)
+    status=$?
+    bytes=$(stat -f %z "$scratch/out.wav" 2>/dev/null || echo 0)
+    if [ $status -eq 0 ] && [ "$bytes" -gt 48000 ]; then
+        report "synthesizes with all network access denied ($bytes bytes of audio)" ""
+    else
+        report "synthesizes with all network access denied" "exit $status, $bytes bytes of audio: $said"
+    fi
 else
-    report "synthesizes with all network access denied" "exit $status, $bytes bytes of audio: $said"
+    echo "note  not run, as asked: synthesizing with all network access denied, which needs the weights and a GPU with Metal 4"
 fi
 
 spelled=$(strings -a "$binary" | grep -xE '_?(socket|connect|connectx|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|res_query|nw_[a-z_]+|dns_[a-z_]+|SSL[A-Za-z_]+|CFSocket[A-Za-z]*|CFHTTP[A-Za-z]*|CFNetwork.*|CFStreamCreatePairWithSocket.*|NSURL(Session|Connection|Request)[A-Za-z]*|NSStream|NWConnection)|.*/(CFNetwork|Network|Security|WebKit)\.framework/.*|.*/lib(curl|ssl|crypto|resolv|network)[.0-9a-z]*\.dylib')

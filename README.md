@@ -6,7 +6,7 @@ On an Apple M6 it reads a five-minute chapter at 215 times real time, and the fi
 
 ## Install
 
-Needs an Apple Silicon Mac with macOS 26 or newer. The weights are a separate 173 MB download.
+Needs a Mac with an M1 or newer and macOS 26 or newer, for Metal 4. Virtual machines do not offer it. The weights are a separate 173 MB download.
 
 ```sh
 curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v0.1.0/kokoro.blood-0.1.0-macos-arm64.tar.gz | tar xz
@@ -16,6 +16,8 @@ afplay hello.wav
 ```
 
 The first launch takes about half a second longer, because macOS checks the binary and compiles its shaders.
+
+It has only been run on an M6. Apple lists the GPU features it uses for every M-series chip, but M5 and newer have extra matrix hardware, so expect lower speeds on M1 to M4. [Your numbers are welcome](CONTRIBUTING.md).
 
 ## Use
 
@@ -35,7 +37,7 @@ Known limits: names missing from the dictionary are guessed by rule and can be w
 
 ## No network
 
-Each Blood package lists what it may touch. The app gets files, standard input and output, and the environment. The text and engine packages get nothing. A package that uses the network without declaring it does not compile. The compiler cannot see inside the one native file, `engine/shim.m`, so `tools/check_no_network.sh` checks the finished binary: no socket, DNS, TLS or URL symbols, and it speaks with all network access denied. CI runs that check on every change.
+Each Blood package lists what it may touch. The app gets files, standard input and output, and the environment. The text and engine packages get nothing. A package that uses the network without declaring it does not compile. The compiler cannot see inside the one native file, `engine/shim.m`, so `tools/check_no_network.sh` checks the finished binary: no socket, DNS, TLS or URL symbols, and it speaks with all network access denied. CI runs everything but the speaking on every change, because its virtual Macs have no Metal 4.
 
 ## Build
 
