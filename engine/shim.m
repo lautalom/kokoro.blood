@@ -125,8 +125,9 @@ void kb_write(uint64_t handle, uint64_t offset, const uint32_t *from, size_t wor
     memcpy((uint8_t *)engine_of(handle)->arena.contents + offset, from, words * sizeof *from);
 }
 
-void kb_read(uint64_t handle, uint64_t offset, float *to, size_t count) {
+int32_t kb_read(uint64_t handle, uint64_t offset, float *to, size_t count, uint8_t *message, size_t capacity) {
     memcpy(to, (uint8_t *)engine_of(handle)->arena.contents + offset, count * sizeof *to);
+    return 0;
 }
 
 int32_t kb_run(uint64_t handle, const Dispatch *list, size_t count, uint8_t *message, size_t capacity) {

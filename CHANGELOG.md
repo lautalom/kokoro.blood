@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- Linux on x86-64, with the same voices, options, server and sound output as on the Mac. The GPU kernels are written again for Vulkan. Tested on an AMD Radeon 890M and on Mesa's software driver.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

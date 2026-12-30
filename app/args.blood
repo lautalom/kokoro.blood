@@ -1,6 +1,6 @@
 namespace kokoro
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 const LONGEST_SPEED: u64 = 19
 const USAGE: str = "usage: kokoro.blood --model weights.bin --voice NAME --in text.txt (--out out.wav [--stream] | --play) [--speed 0.25-4] [--bench] [--verify-weights] | --model weights.bin --voices | --help | --version"
 

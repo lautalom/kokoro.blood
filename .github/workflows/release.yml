@@ -26,15 +26,28 @@ jobs:
         run: tools/require_ci_pass.sh
 
   build:
-    name: build
+    name: build ${{ matrix.platform }}
     needs: [ci-passed]
-    runs-on: macos-26
+    strategy:
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-26
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - name: Checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+
+      - name: Install the shader compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends glslc libvulkan-dev
 
       - name: Install Blood 0.0.26
         uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d
@@ -44,27 +57,23 @@ jobs:
           tools/build.sh
           for program in kokoro.blood kokoro-serve; do
             test "$(build/$program --version)" = "$program ${GITHUB_REF_NAME#v}"
-            test "$(stat -f %z build/$program)" -lt 1000000
+            test "$(wc -c <build/$program)" -lt 1000000
           done
           tools/check_no_network.sh --without-speaking build/kokoro.blood
 
-      - name: Package with checksums and notes
+      - name: Package
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
           mkdir dist
           cp LICENSE NOTICE build
-          tar -czf "dist/kokoro.blood-$version-macos-arm64.tar.gz" -C build kokoro.blood kokoro-serve LICENSE NOTICE
-          (cd dist && shasum -a 256 *.tar.gz >SHA256SUMS.txt)
-          cat tools/weights.sha256 >>dist/SHA256SUMS.txt
-          tools/release_notes.sh "$version" >notes.md
+          tar -czf "dist/kokoro.blood-${GITHUB_REF_NAME#v}-$PLATFORM.tar.gz" -C build kokoro.blood kokoro-serve LICENSE NOTICE
 
       - name: Keep the package (actions/upload-artifact v4)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release
-          path: |
-            dist
-            notes.md
+          name: package-${{ matrix.platform }}
+          path: dist
           if-no-files-found: error
 
   draft:
@@ -75,10 +84,23 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Get the package (actions/download-artifact v4)
+      - name: Checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Get the packages (actions/download-artifact v4)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+
+      - name: Write the checksums and notes
+        run: |
+          (cd dist && sha256sum kokoro.blood-*-macos-arm64.tar.gz kokoro.blood-*-linux-x86_64.tar.gz >SHA256SUMS.txt)
+          cat tools/weights.sha256 >>dist/SHA256SUMS.txt
+          tools/release_notes.sh "${GITHUB_REF_NAME#v}" >notes.md
 
       - name: Draft the GitHub release
         env:

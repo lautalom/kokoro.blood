@@ -8,5 +8,9 @@ Package {
             c_flags: ["-O2"]
             frameworks: ["AudioToolbox"]
         }
+        linux: Link {
+            c_sources: ["alsa.c"]
+            c_flags: ["-O2"]
+        }
     }
 }

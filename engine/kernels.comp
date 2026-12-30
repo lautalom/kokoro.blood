@@ -1,0 +1,914 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+#ifdef MIXED_DOT
+#extension GL_EXT_spirv_intrinsics : require
+spirv_instruction(extensions = ["SPV_VALVE_mixed_float_dot_product"], capabilities = [6912], id = 6916)
+float mixed_dot(f16vec2 a, f16vec2 b, float sum);
+#endif
+
+#define POINTER(name, type, alignment) layout(buffer_reference, scalar, buffer_reference_align = alignment) buffer name { type v; }
+POINTER(Float, float, 4);
+POINTER(Float4, vec4, 16);
+POINTER(Half, float16_t, 2);
+POINTER(Half4, f16vec4, 4);
+POINTER(Uint, uint, 4);
+POINTER(Span, uvec2, 4);
+
+#ifdef WIDE
+#define Item Float
+#define Item4 Float4
+#define item float
+#define item4 vec4
+#define ITEM_BYTES 4
+#else
+#define Item Half
+#define Item4 Half4
+#define item float16_t
+#define item4 f16vec4
+#define ITEM_BYTES 2
+#endif
+
+const uint BLOCK = 32;
+const uint HAS_BIAS = 1;
+const uint HAS_RESIDUAL = 2;
+const uint HAS_GELU = 4;
+const uint HAS_MASK = 8;
+const uint HAS_GATHER = 16;
+const uint HAS_STYLE = 32;
+const uint HAS_LEAK = 128;
+const uint HAS_MOMENTS = 256;
+const float PI = 3.14159265358979f;
+
+struct Rows {
+    uint scale;
+    uint extra;
+};
+
+bool is_live(Span spans, Uint owner, uint row, Rows rows) {
+    uvec2 s = spans[owner[row / rows.scale].v].v;
+    return row >= s.x * rows.scale && row < (s.x + s.y) * rows.scale + rows.extra;
+}
+
+#define DEFINE_SINE(T) \
+    T sine_within_a_quarter_turn(T turns) { \
+        T x = turns * (2.0f * PI); \
+        T y = x * x; \
+        T p = fma(y, T(-2.50521084e-8f), T(2.75573192e-6f)); \
+        p = fma(y, p, T(-1.98412698e-4f)); \
+        p = fma(y, p, T(8.33333333e-3f)); \
+        p = fma(y, p, T(-1.66666667e-1f)); \
+        return fma(x * y, p, x); \
+    }
+DEFINE_SINE(float)
+DEFINE_SINE(vec4)
+
+float sine(float turns) {
+    float r = turns - roundEven(turns);
+    return sine_within_a_quarter_turn(abs(r) > 0.25f ? sign(r) * 0.5f - r : r);
+}
+
+float cosine(float turns) {
+    return sine(turns - floor(turns) + 0.25f);
+}
+
+float wide_tanh(float x) {
+    return tanh(clamp(x, -20.0f, 20.0f));
+}
+
+#ifdef MATMUL
+const uint ROWS_EACH = 8;
+const uint VECTORS_EACH = COLUMNS / 32;
+const uint COLUMN_GROUPS = 8;
+const uint ROW_GROUPS = 4;
+layout(local_size_x = 32) in;
+layout(push_constant, scalar) uniform Push {
+    Item source;
+    Half weight;
+    Half bias;
+    Item residual;
+    Span spans;
+    Uint owner;
+    Item target;
+    Float moments;
+    uvec2 grid;
+    uint taps;
+    uint in_width;
+    uint out_width;
+    int first_tap;
+    int tap_rows;
+    int in_shift;
+    int out_shift;
+    uint flags;
+    Rows rows;
+    uint residual_repeat;
+    float gain;
+} a;
+
+shared vec4 sums[ROW_GROUPS][COLUMN_GROUPS * VECTORS_EACH];
+shared vec4 squares[ROW_GROUPS][COLUMN_GROUPS * VECTORS_EACH];
+
+vec4 weighted(vec4 sum, item4 q, f16vec4 w[4]) {
+#ifdef MIXED_DOT
+    [[unroll]] for (uint c = 0; c < 4; ++c) sum[c] = mixed_dot(q.zw, f16vec2(w[2][c], w[3][c]), mixed_dot(q.xy, f16vec2(w[0][c], w[1][c]), sum[c]));
+#else
+    [[unroll]] for (uint i = 0; i < 4; ++i) sum = fma(vec4(q[i]), vec4(w[i]), sum);
+#endif
+    return sum;
+}
+
+vec4 gelu(vec4 x) {
+    vec4 inner = 0.7978845608028654f * (x + 0.044715f * x * x * x);
+    return 0.5f * x * (1.0f + tanh(clamp(inner, -20.0f, 20.0f)));
+}
+
+void main() {
+    uint column_group = gl_LocalInvocationID.x % COLUMN_GROUPS;
+    uint row_group = gl_LocalInvocationID.x / COLUMN_GROUPS;
+    uint row0 = gl_WorkGroupID.y * BLOCK + row_group * ROWS_EACH;
+    uint column = gl_WorkGroupID.x * COLUMNS + column_group * VECTORS_EACH * 4;
+    vec4 sum[ROWS_EACH][VECTORS_EACH];
+    [[unroll]] for (uint r = 0; r < ROWS_EACH; ++r) {
+        [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) sum[r][v] = vec4(0);
+    }
+    uint row_at[ROWS_EACH];
+    [[unroll]] for (uint r = 0; r < ROWS_EACH; ++r) row_at[r] = (row_group * ROWS_EACH + r) * a.in_width * ITEM_BYTES;
+    uint column_at = column_group * VECTORS_EACH * 8;
+    uint even = a.in_width & ~3u;
+    for (uint t = 0; t < a.taps; ++t) {
+        int first_row = int(gl_WorkGroupID.y * BLOCK) + (int(t) - a.first_tap) * a.tap_rows;
+        uint64_t x = uint64_t(a.source + (first_row * int(a.in_width) + a.in_shift));
+        uint64_t w = uint64_t(a.weight + (t * a.in_width * a.out_width + gl_WorkGroupID.x * COLUMNS));
+        uint64_t next = uint64_t(a.out_width * 2);
+        for (uint k = 0; k < even; k += 4) {
+            f16vec4 near[VECTORS_EACH][4];
+            [[unroll]] for (uint i = 0; i < 4; ++i) {
+                [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) near[v][i] = Half4(w + uint64_t(column_at) + 8 * v).v;
+                w += next;
+            }
+            [[unroll]] for (uint r = 0; r < ROWS_EACH; ++r) {
+                item4 q = Item4(x + uint64_t(row_at[r])).v;
+                [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) sum[r][v] = weighted(sum[r][v], q, near[v]);
+            }
+            x += 4 * ITEM_BYTES;
+        }
+        for (uint k = even; k < a.in_width; ++k) {
+            [[unroll]] for (uint r = 0; r < ROWS_EACH; ++r) {
+                float q = float(Item(x + uint64_t(row_at[r])).v);
+                [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) sum[r][v] = fma(vec4(q), vec4(Half4(w + uint64_t(column_at) + 8 * v).v), sum[r][v]);
+            }
+            w += next;
+            x += ITEM_BYTES;
+        }
+    }
+    vec4 total[VECTORS_EACH];
+    vec4 power[VECTORS_EACH];
+    [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) {
+        total[v] = vec4(0);
+        power[v] = vec4(0);
+    }
+    [[unroll]] for (uint r = 0; r < ROWS_EACH; ++r) {
+        uint row = row0 + r;
+        bool live = (a.flags & HAS_MASK) == 0 || is_live(a.spans, a.owner, row, a.rows);
+        [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) {
+            uint c = column + 4 * v;
+            vec4 y = sum[r][v];
+            if ((a.flags & HAS_BIAS) != 0) y += vec4(Half4(a.bias + c).v);
+            if ((a.flags & HAS_RESIDUAL) != 0) y += vec4(Item4(a.residual + (int(row / a.residual_repeat * a.out_width + c) + a.out_shift)).v);
+            if ((a.flags & HAS_GELU) != 0) y = gelu(y);
+            item4 kept = live ? item4(y * a.gain) : item4(0);
+            Item4(a.target + (int(row * a.out_width + c) + a.out_shift)).v = kept;
+            total[v] += vec4(kept);
+            power[v] += vec4(kept) * vec4(kept);
+        }
+    }
+    if ((a.flags & HAS_MOMENTS) == 0) return;
+    [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) {
+        sums[row_group][column_group * VECTORS_EACH + v] = total[v];
+        squares[row_group][column_group * VECTORS_EACH + v] = power[v];
+    }
+    barrier();
+    if (row_group != 0) return;
+    Float mine = a.moments + (gl_WorkGroupID.y * 2 * a.out_width + column);
+    [[unroll]] for (uint v = 0; v < VECTORS_EACH; ++v) {
+        uint at = column_group * VECTORS_EACH + v;
+        Float4(mine + 4 * v).v = sums[0][at] + sums[1][at] + sums[2][at] + sums[3][at];
+        Float4(mine + (a.out_width + 4 * v)).v = squares[0][at] + squares[1][at] + squares[2][at] + squares[3][at];
+    }
+}
+#endif
+
+#if defined(MEASURE) || defined(MERGE_MOMENTS)
+const uint TEAMS = 8;
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform Push {
+#ifdef MEASURE
+    Item source;
+#else
+    Float source;
+#endif
+    Span spans;
+    Float moments;
+    uvec2 grid;
+    uint width;
+    Rows rows;
+} a;
+
+shared vec4 sums[TEAMS][BLOCK];
+shared vec4 squares[TEAMS][BLOCK];
+
+void main() {
+    uint lane = gl_LocalInvocationID.x % BLOCK;
+    uint team = gl_LocalInvocationID.x / BLOCK;
+    uint column = (gl_WorkGroupID.x * BLOCK + lane) * 4;
+    bool has_column = column < a.width;
+    uvec2 s = a.spans[gl_WorkGroupID.y].v;
+    uint n = s.y * a.rows.scale + a.rows.extra;
+    vec4 shift = vec4(0);
+    vec4 sum = vec4(0);
+    vec4 square = vec4(0);
+#ifdef MEASURE
+    if (has_column) {
+        Item x = a.source + (s.x * a.rows.scale * a.width + column);
+        shift = vec4(Item4(x).v);
+        uint chunk = (n + TEAMS - 1) / TEAMS;
+        uint from = min(team * chunk, n);
+        uint to = min(from + chunk, n);
+        for (uint r = from; r < to; ++r) {
+            vec4 d = vec4(Item4(x + r * a.width).v) - shift;
+            sum += d;
+            square += d * d;
+        }
+    }
+#else
+    uint first = s.x * a.rows.scale / BLOCK;
+    uint end = first + (n + BLOCK - 1) / BLOCK;
+    if (has_column) {
+        for (uint t = first + team; t < end; t += TEAMS) {
+            Float tile = a.source + (t * 2 * a.width + column);
+            sum += Float4(tile).v;
+            square += Float4(tile + a.width).v;
+        }
+    }
+#endif
+    sums[team][lane] = sum;
+    squares[team][lane] = square;
+    barrier();
+    if (team != 0 || !has_column) return;
+    for (uint i = 1; i < TEAMS; ++i) {
+        sum += sums[i][lane];
+        square += squares[i][lane];
+    }
+    vec4 offset = sum / n;
+    Float row = a.moments + (gl_WorkGroupID.y * 2 * a.width + column);
+    Float4(row).v = shift + offset;
+    Float4(row + a.width).v = max(square / n - offset * offset, vec4(0));
+}
+#endif
+
+#ifdef ACTIVATE
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Item source;
+    Float moments;
+    Float style;
+    Half alpha;
+    Span spans;
+    Uint owner;
+    Item target;
+    uvec2 grid;
+    uint width;
+    uint flags;
+    Rows rows;
+    float leak;
+    uint style_width;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    uint column = at.x * 4;
+    uint index = at.y * a.width + column;
+    Item4 y = Item4(a.target + index);
+    if (!is_live(a.spans, a.owner, at.y, a.rows)) {
+        y.v = item4(0);
+        return;
+    }
+    uint span = a.owner[at.y / a.rows.scale].v;
+    Float mean = a.moments + (span * 2 * a.width + column);
+    Float gamma = a.style + (span * a.style_width + column);
+    vec4 x = vec4(Item4(a.source + index).v) - Float4(mean).v;
+    x *= (1.0f + Float4(gamma).v) * inversesqrt(Float4(mean + a.width).v + 1e-5f);
+    x += Float4(gamma + a.width).v;
+    if ((a.flags & HAS_LEAK) != 0) {
+        x = mix(x, x * a.leak, lessThan(x, vec4(0)));
+    } else {
+        vec4 k = vec4(Half4(a.alpha + column).v);
+        vec4 turns = k * x * (1.0f / PI);
+        vec4 s = sine_within_a_quarter_turn((turns - roundEven(turns)) * 0.5f);
+        x += s * s / k;
+    }
+    y.v = item4(x);
+}
+#endif
+
+#ifdef LAYER_NORM
+const uint MOST_BLOCKS = 32;
+layout(local_size_x = 32) in;
+layout(push_constant, scalar) uniform Push {
+    Float source;
+    Float residual;
+    Half gamma;
+    Half beta;
+    Float style;
+    Span spans;
+    Uint owner;
+    Float target;
+    uvec2 grid;
+    uint width;
+    uint flags;
+    float epsilon;
+    float leak;
+    uint style_width;
+    Rows rows;
+} a;
+
+shared float partial[BLOCK];
+
+float sum_of_all_lanes(float mine) {
+    partial[gl_LocalInvocationID.x] = mine;
+    barrier();
+    float total = 0;
+    for (uint i = 0; i < BLOCK; ++i) total += partial[i];
+    barrier();
+    return total;
+}
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint count = a.width / BLOCK;
+    bool live = is_live(a.spans, a.owner, row, a.rows);
+    float held[MOST_BLOCKS];
+    float sum = 0;
+    for (uint i = 0; i < count; ++i) {
+        uint c = row * a.width + i * BLOCK + lane;
+        float v = a.source[c].v;
+        if ((a.flags & HAS_RESIDUAL) != 0) v += a.residual[c].v;
+        held[i] = v;
+        sum += v;
+    }
+    float mean = sum_of_all_lanes(sum) / a.width;
+    float square = 0;
+    for (uint i = 0; i < count; ++i) {
+        held[i] -= mean;
+        square += held[i] * held[i];
+    }
+    float scale = inversesqrt(sum_of_all_lanes(square) / a.width + a.epsilon);
+    Float mine = a.style + a.owner[row].v * a.style_width;
+    for (uint i = 0; i < count; ++i) {
+        uint c = i * BLOCK + lane;
+        float v = held[i] * scale;
+        if ((a.flags & HAS_STYLE) != 0) {
+            v = v * (1.0f + mine[c].v) + mine[a.width + c].v;
+        } else {
+            v = v * float(a.gamma[c].v) + float(a.beta[c].v);
+        }
+        if ((a.flags & HAS_LEAK) != 0 && v < 0) v *= a.leak;
+        a.target[row * a.width + c].v = live ? v : 0;
+    }
+}
+#endif
+
+#ifdef ATTENTION
+const uint ROWS_AT_ONCE = 8;
+const uint HALVES = 2;
+const uint LANES = 4;
+const uint HEAD = 64;
+const uint HIDDEN = 768;
+const uint STRIDE = 3 * HIDDEN;
+const uint CONTEXT = 512;
+layout(local_size_x = 32) in;
+layout(push_constant, scalar) uniform Push {
+    Float qkv;
+    Span spans;
+    Uint owner;
+    Float target;
+} a;
+
+shared vec4 scores[ROWS_AT_ONCE][CONTEXT / 4];
+shared vec2 partial[ROWS_AT_ONCE][LANES];
+
+void main() {
+    uint id = gl_LocalInvocationID.x;
+    uint first_row = gl_WorkGroupID.y * ROWS_AT_ONCE * HALVES;
+    uvec2 s = a.spans[a.owner[first_row].v].v;
+    if (first_row < s.x || first_row >= s.x + s.y) return;
+    uint quads = (s.y + 3) / 4;
+    Float base = a.qkv + gl_WorkGroupID.x * HEAD;
+    Float keys = base + (HIDDEN + s.x * STRIDE);
+    Float values = keys + HIDDEN;
+    for (uint part = 0; part < HALVES; ++part) {
+        uint row0 = first_row + part * ROWS_AT_ONCE;
+        uint four_rows = id / 16 * 4;
+        Float queries = base + (row0 + four_rows) * STRIDE;
+        for (uint quad = id % 16; quad < quads; quad += 16) {
+            vec4 score[4] = vec4[](vec4(0), vec4(0), vec4(0), vec4(0));
+            for (uint h = 0; h < HEAD; h += 4) {
+                vec4 q[4];
+                vec4 k[4];
+                [[unroll]] for (uint i = 0; i < 4; ++i) {
+                    q[i] = Float4(queries + (i * STRIDE + h)).v;
+                    k[i] = Float4(keys + ((quad * 4 + i) * STRIDE + h)).v;
+                }
+                [[unroll]] for (uint r = 0; r < 4; ++r) {
+                    [[unroll]] for (uint c = 0; c < 4; ++c) score[r][c] += dot(q[r], k[c]);
+                }
+            }
+            for (uint r = 0; r < 4; ++r) scores[four_rows + r][quad] = score[r];
+        }
+        barrier();
+        uint r = id / LANES;
+        uint lane = id % LANES;
+        float peak = -1e38f;
+        for (uint c = lane; c < s.y; c += LANES) peak = max(peak, scores[r][c / 4][lane]);
+        partial[r][lane].x = peak;
+        barrier();
+        peak = max(max(partial[r][0].x, partial[r][1].x), max(partial[r][2].x, partial[r][3].x));
+        float total = 0;
+        for (uint c = lane; c < s.y; c += LANES) {
+            float e = exp((scores[r][c / 4][lane] - peak) * 0.125f);
+            scores[r][c / 4][lane] = e;
+            total += e;
+        }
+        partial[r][lane].y = total;
+        barrier();
+        uint column = id % 16 * 4;
+        vec4 inverse;
+        [[unroll]] for (uint i = 0; i < 4; ++i) {
+            uint w = four_rows + i;
+            inverse[i] = 1.0f / (partial[w][0].y + partial[w][1].y + partial[w][2].y + partial[w][3].y);
+        }
+        vec4 mixed[4] = vec4[](vec4(0), vec4(0), vec4(0), vec4(0));
+        for (uint c = 0; c < s.y; ++c) {
+            vec4 v = Float4(values + (c * STRIDE + column)).v;
+            [[unroll]] for (uint i = 0; i < 4; ++i) mixed[i] = fma(vec4(scores[four_rows + i][c / 4][c % 4]), v, mixed[i]);
+        }
+        Float to = a.target + ((row0 + four_rows) * HIDDEN + gl_WorkGroupID.x * HEAD + column);
+        [[unroll]] for (uint i = 0; i < 4; ++i) Float4(to + i * HIDDEN).v = mixed[i] * inverse[i];
+        barrier();
+    }
+}
+#endif
+
+#ifdef LSTM
+const uint HIDDEN = 256;
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform Push {
+    Float source;
+    Float style;
+    Half4 recurrent;
+    Uint gather;
+    Span spans;
+    Float target;
+    uvec2 grid;
+    uint flags;
+    uint style_width;
+} a;
+
+shared float hidden[HIDDEN];
+
+vec4 sigmoid(vec4 x) {
+    return 1.0f / (1.0f + exp(clamp(-x, -80.0f, 80.0f)));
+}
+
+void main() {
+    uint j = gl_LocalInvocationID.x;
+    uint direction = gl_WorkGroupID.x;
+    uvec2 s = a.spans[gl_WorkGroupID.y].v;
+    Half4 w = a.recurrent + (direction * HIDDEN + j) * HIDDEN;
+    uint gates = direction * 4 * HIDDEN + j;
+    vec4 constant_input = vec4(0);
+    if ((a.flags & HAS_STYLE) != 0) {
+        Float mine = a.style + (gl_WorkGroupID.y * a.style_width + gates);
+        constant_input = vec4(mine[0].v, mine[HIDDEN].v, mine[2 * HIDDEN].v, mine[3 * HIDDEN].v);
+    }
+    hidden[j] = 0;
+    float cell = 0;
+    for (uint step = 0; step < s.y; ++step) {
+        barrier();
+        uint row = s.x + (direction != 0 ? s.y - 1 - step : step);
+        uint from = (a.flags & HAS_GATHER) != 0 ? a.gather[row].v : row;
+        Float x = a.source + (from * 8 * HIDDEN + gates);
+        vec4 g = constant_input + vec4(x[0].v, x[HIDDEN].v, x[2 * HIDDEN].v, x[3 * HIDDEN].v);
+        for (uint k = 0; k < HIDDEN; ++k) g = fma(vec4(w[k].v), vec4(hidden[k]), g);
+        vec4 open = sigmoid(g);
+        cell = open.y * cell + open.x * wide_tanh(g.z);
+        float h = open.w * wide_tanh(cell);
+        barrier();
+        hidden[j] = h;
+        a.target[row * 2 * HIDDEN + direction * HIDDEN + j].v = h;
+    }
+}
+#endif
+
+#ifdef EMBED
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Uint tokens;
+    Half table;
+    Half positions;
+    Span spans;
+    Uint owner;
+    Float target;
+    uvec2 grid;
+    uint width;
+    uint flags;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    float v = 0;
+    if (is_live(a.spans, a.owner, at.y, Rows(1, 0))) {
+        v = float(a.table[a.tokens[at.y].v * a.width + at.x].v);
+        if ((a.flags & HAS_BIAS) != 0) v += float(a.positions[(at.y - a.spans[a.owner[at.y].v].v.x) * a.width + at.x].v);
+    }
+    a.target[at.y * a.width + at.x].v = v;
+}
+#endif
+
+#ifdef PLACE
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Item source;
+    Uint gather;
+    Span spans;
+    Uint owner;
+    Half target;
+    uvec2 grid;
+    uint in_width;
+    uint out_width;
+    uint out_column;
+    uint copied_columns;
+    uint flags;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    float16_t v = float16_t(0);
+    if (at.x < a.copied_columns && is_live(a.spans, a.owner, at.y, Rows(1, 0))) {
+        uint row = (a.flags & HAS_GATHER) != 0 ? a.gather[at.y].v : at.y;
+        v = float16_t(a.source[row * a.in_width + at.x].v);
+    }
+    a.target[at.y * a.out_width + a.out_column + at.x].v = v;
+}
+#endif
+
+#ifdef DEPTHWISE
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Item source;
+    Half weight;
+    Half bias;
+    Span spans;
+    Uint owner;
+    Item target;
+    uvec2 grid;
+    uint width;
+    Rows rows;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    float v = 0;
+    if (is_live(a.spans, a.owner, at.y, a.rows)) {
+        Item x = a.source + (at.y / 2 * a.width + at.x);
+        Half w = a.weight + at.x * 3;
+        v = (at.y & 1) != 0 ? float(w[2].v) * float(x[0].v) + float(w[0].v) * float(x[a.width].v) : float(w[1].v) * float(x[0].v);
+        v += float(a.bias[at.x].v);
+    }
+    a.target[at.y * a.width + at.x].v = item(v);
+}
+#endif
+
+#ifdef CURVE
+const uint WIDTH = 256;
+layout(local_size_x = 32) in;
+layout(push_constant, scalar) uniform Push {
+    Float source;
+    Half weight;
+    Half bias;
+    Span spans;
+    Uint owner;
+    Float target;
+} a;
+
+shared float partial[BLOCK];
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    float sum = 0;
+    for (uint c = lane; c < WIDTH; c += BLOCK) sum += a.source[row * WIDTH + c].v * float(a.weight[c * BLOCK].v);
+    partial[lane] = sum;
+    barrier();
+    if (lane != 0) return;
+    float total = float(a.bias[0].v);
+    for (uint i = 0; i < BLOCK; ++i) total += partial[i];
+    a.target[row].v = is_live(a.spans, a.owner, row, Rows(2, 0)) ? total : 0;
+}
+#endif
+
+#ifdef HALVE_RATE
+layout(local_size_x = 32) in;
+layout(push_constant, scalar) uniform Push {
+    Float source;
+    Half weight;
+    Half bias;
+    Span spans;
+    Uint owner;
+    Half target;
+    uvec2 grid;
+} a;
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= a.grid.x) return;
+    float v = 0;
+    if (is_live(a.spans, a.owner, row, Rows(1, 0))) {
+        Float x = a.source + (2 * int(row) - 1);
+        v = x[0].v * float(a.weight[0].v) + x[1].v * float(a.weight[1].v) + x[2].v * float(a.weight[2].v) + float(a.bias[0].v);
+    }
+    a.target[row].v = float16_t(v);
+}
+#endif
+
+const uint SAMPLES_PER_FRAME = 600;
+const uint SAMPLES_PER_F0 = 300;
+const uint HARMONICS = 9;
+
+#ifdef PHASE_TURNS
+layout(local_size_x = 1) in;
+layout(push_constant, scalar) uniform Push {
+    Float f0;
+    Span spans;
+    Uint turns;
+} a;
+
+void main() {
+    uvec2 s = a.spans[gl_GlobalInvocationID.x].v;
+    uint sum = 0;
+    for (uint i = s.x * 2; i < (s.x + s.y) * 2; ++i) {
+        sum += uint(fract(a.f0[i].v * (float(SAMPLES_PER_F0) / 24000.0f)) * 16777216.0f) << 8;
+        a.turns[i].v = sum;
+    }
+}
+#endif
+
+#ifdef HARMONIC_SOURCE
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform Push {
+    Float f0;
+    Uint turns;
+    Half mixing;
+    Half bias;
+    Span spans;
+    Uint owner;
+    Float target;
+    uvec2 grid;
+} a;
+
+uint noise_bits(uint stream, uint index) {
+    uint z = index + 0x9E3779B9u * (stream + 1);
+    z ^= z >> 16;
+    z *= 0x21f0aaadu;
+    z ^= z >> 15;
+    z *= 0x735a2d97u;
+    return z ^ (z >> 15);
+}
+
+float noise_uniform(uint stream, uint index) {
+    return (float(noise_bits(stream, index) >> 8) + 0.5f) / 16777216.0f;
+}
+
+float noise_normal(uint stream, uint index) {
+    return sqrt(-2.0f * log(noise_uniform(stream, 2 * index))) * cosine(noise_uniform(stream, 2 * index + 1));
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= a.grid.x) return;
+    uvec2 s = a.spans[a.owner[row / SAMPLES_PER_FRAME].v].v;
+    uint begin = s.x * SAMPLES_PER_FRAME;
+    if (row < begin || row >= begin + s.y * SAMPLES_PER_FRAME) return;
+    uint t = row - begin;
+    uint first = s.x * 2;
+    uint last = first + s.y * 2 - 1;
+    uint centered = max(t, SAMPLES_PER_F0 / 2) - SAMPLES_PER_F0 / 2;
+    uint low = first + centered / SAMPLES_PER_F0;
+    float into_next = t < SAMPLES_PER_F0 / 2 ? 0.0f : float(centered % SAMPLES_PER_F0) + 0.5f;
+    float next_f0 = a.f0[min(low + 1, last)].v;
+    bool voiced = a.f0[first + t / SAMPLES_PER_F0].v > 10.0f;
+    float sum = float(a.bias[0].v);
+    for (uint h = 0; h < HARMONICS; ++h) {
+        float v = noise_normal(1, HARMONICS * t + h) * (voiced ? 0.003f : 0.1f / 3.0f);
+        if (voiced) {
+            float base = float(a.turns[low].v * (h + 1)) / 4294967296.0f;
+            float rate = low == last ? 0.0f : fract(next_f0 * float(h + 1) / 24000.0f);
+            v += 0.1f * sine(base + fract(into_next * rate));
+        }
+        sum += v * float(a.mixing[h].v);
+    }
+    a.target[row].v = wide_tanh(sum);
+}
+#endif
+
+const uint FFT = 20;
+const uint HOP = 5;
+const uint BINS = 11;
+const uint SPECTRUM_ROWS_PER_FRAME = 120;
+const float COS20[20] = float[](
+    1.0f, 0.95105651629515357f, 0.80901699437494742f, 0.58778525229247313f, 0.30901699437494742f,
+    0.0f, -0.30901699437494742f, -0.58778525229247313f, -0.80901699437494742f, -0.95105651629515357f,
+    -1.0f, -0.95105651629515357f, -0.80901699437494742f, -0.58778525229247313f, -0.30901699437494742f,
+    0.0f, 0.30901699437494742f, 0.58778525229247313f, 0.80901699437494742f, 0.95105651629515357f);
+
+float hann(uint n) {
+    return 0.5f - 0.5f * COS20[n];
+}
+
+float cos20(uint n) {
+    return COS20[n % FFT];
+}
+
+float sin20(uint n) {
+    return COS20[(n + 15) % FFT];
+}
+
+#ifdef SPECTRUM
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform Push {
+    Float source;
+    Span spans;
+    Uint owner;
+    Half target;
+    uvec2 grid;
+} a;
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= a.grid.x) return;
+    Half y = a.target + row * 2 * BINS;
+    if (!is_live(a.spans, a.owner, row, Rows(SPECTRUM_ROWS_PER_FRAME, 1))) {
+        for (uint k = 0; k < 2 * BINS; ++k) y[k].v = float16_t(0);
+        return;
+    }
+    uvec2 s = a.spans[a.owner[row / SPECTRUM_ROWS_PER_FRAME].v].v;
+    int count = int(s.y * SAMPLES_PER_FRAME);
+    int from = int(row - s.x * SPECTRUM_ROWS_PER_FRAME) * int(HOP) - int(FFT / 2);
+    Float x = a.source + s.x * SAMPLES_PER_FRAME;
+    float windowed[20];
+    for (int n = 0; n < int(FFT); ++n) {
+        int i = abs(from + n);
+        i = i >= count ? 2 * (count - 1) - i : i;
+        windowed[n] = x[i].v * hann(n);
+    }
+    for (uint k = 0; k < BINS; ++k) {
+        float re = 0;
+        float im = 0;
+        for (uint n = 0; n < FFT; ++n) {
+            re += windowed[n] * cos20(k * n);
+            im -= windowed[n] * sin20(k * n);
+        }
+        bool real_bin = k == 0 || k == BINS - 1;
+        im = real_bin ? 0.0f : im;
+        y[k].v = float16_t(sqrt(re * re + im * im));
+        y[BINS + k].v = float16_t(real_bin ? (re < 0 ? PI : 0.0f) : atan(im, re));
+    }
+}
+#endif
+
+#ifdef INVERSE_SPECTRUM
+const uint IN_WIDTH = 32;
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform Push {
+    Half source;
+    Span spans;
+    Uint owner;
+    Float target;
+    uvec2 grid;
+} a;
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= a.grid.x) return;
+    uvec2 s = a.spans[a.owner[row / SPECTRUM_ROWS_PER_FRAME].v].v;
+    uint begin = s.x * SPECTRUM_ROWS_PER_FRAME;
+    uint count = s.y * SPECTRUM_ROWS_PER_FRAME;
+    if (row < begin || row >= begin + count) return;
+    int q = int(row - begin);
+    float sum[5] = float[](0, 0, 0, 0, 0);
+    float envelope[5] = float[](0, 0, 0, 0, 0);
+    for (int t = max(q - 1, 0); t <= min(q + 2, int(count)); ++t) {
+        Half x = a.source + (begin + t) * IN_WIDTH;
+        uint n0 = (q + 2 - t) * HOP;
+        float re[11];
+        float im[11];
+        for (uint k = 0; k < BINS; ++k) {
+            float magnitude = exp(float(x[k].v)) * (k == 0 || k == BINS - 1 ? 1.0f : 2.0f);
+            float turns = sine(float(x[BINS + k].v) / (2.0f * PI)) / (2.0f * PI);
+            re[k] = magnitude * cosine(turns);
+            im[k] = magnitude * sine(turns);
+        }
+        for (uint j = 0; j < HOP; ++j) {
+            uint n = n0 + j;
+            float v = 0;
+            for (uint k = 0; k < BINS; ++k) v += re[k] * cos20(k * n) - im[k] * sin20(k * n);
+            float w = hann(n);
+            sum[j] += v * w / float(FFT);
+            envelope[j] += w * w;
+        }
+    }
+    for (uint j = 0; j < HOP; ++j) a.target[row * HOP + j].v = sum[j] / envelope[j];
+}
+#endif
+
+#ifdef MEAN_OF_THREE
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Half4 first;
+    Half4 second;
+    Half4 third;
+    Span spans;
+    Uint owner;
+    Half4 target;
+    uvec2 grid;
+    uint width;
+    Rows rows;
+    float leak;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    uint i = at.y * (a.width / 4) + at.x;
+    vec4 v = (vec4(a.first[i].v) + vec4(a.second[i].v) + vec4(a.third[i].v)) / 3.0f;
+    a.target[i].v = is_live(a.spans, a.owner, at.y, a.rows) ? f16vec4(mix(v, v * a.leak, lessThan(v, vec4(0)))) : f16vec4(0);
+}
+#endif
+
+#ifdef LEAKY
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Half4 source;
+    Half4 target;
+    uvec2 grid;
+    uint width;
+    Rows rows;
+    float leak;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    uint i = at.y * (a.width / 4) + at.x;
+    vec4 v = vec4(a.source[i].v);
+    a.target[i].v = f16vec4(mix(v, v * a.leak, lessThan(v, vec4(0))));
+}
+#endif
+
+#ifdef REFLECT_JOIN
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push {
+    Half4 upsampled;
+    Half4 source;
+    Span spans;
+    Uint owner;
+    Half4 target;
+    uvec2 grid;
+    uint width;
+    Rows rows;
+    float leak;
+} a;
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, a.grid))) return;
+    uint stride = a.width / 4;
+    uint i = at.y * stride + at.x;
+    if (!is_live(a.spans, a.owner, at.y, a.rows)) {
+        a.target[i].v = f16vec4(0);
+        return;
+    }
+    bool is_first = at.y == a.spans[a.owner[at.y / a.rows.scale].v].v.x * a.rows.scale;
+    a.target[i].v = f16vec4(vec4(a.upsampled[is_first ? i + stride : i - stride].v) + vec4(a.source[i].v));
+}
+#endif

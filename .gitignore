@@ -2,9 +2,11 @@
 *.wav
 *.jsonl
 !bench/results.jsonl
+!bench/results-linux.jsonl
 __pycache__/
 .venv/
 /build/
+/engine/spirv/
 node_modules/
 /video/out/
 /video/public/generated/

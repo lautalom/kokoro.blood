@@ -3,6 +3,8 @@ import datetime
 import hashlib
 import json
 import os
+import platform
+import resource
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,7 @@ VENVS = {
 SYSTEMS = [OURS, *VENVS]
 SAMPLE_RATE = 24000
 BENCH_FIELDS = ["ready_ns", "first_audio_ns", "report_ns", "synth_first_ns", "synth_repeat_ns", "audio_samples"]
+IS_LINUX = sys.platform == "linux"
 OFFLINE = {"HF_HUB_OFFLINE": "1", "PYTORCH_ENABLE_MPS_FALLBACK": "1"}
 
 DEFINITIONS = """\
@@ -33,7 +36,8 @@ first pass      text in hand to last samples, no warm-up, text processing includ
 repeat pass     the same work again in the same process; RTF and x-realtime use this pass
 RTF             synthesis seconds / audio seconds; x-realtime is its inverse
 peak memory     /usr/bin/time -l around the whole process, both passes; the footprint also gets
-                GPU memory the program reports because macOS does not charge it
+                GPU memory the program reports because the system does not charge it;
+                on Linux the kernel's own count for the process replaces time -l
 install size    what a user installs apart from model weights; Python interpreter not counted
 launch          taken outside the process, so exec, dyld, interpreter startup and imports count"""
 
@@ -46,7 +50,22 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def linux_machine():
+    fields = dict(line.split(":", 1) for line in Path("/proc/cpuinfo").read_text().splitlines() if ":" in line)
+    named = {name.strip(): value.strip() for name, value in fields.items()}
+    return {
+        "chip": named["model name"],
+        "model": Path("/sys/class/dmi/id/product_name").read_text().strip(),
+        "cores": int(named["cpu cores"]),
+        "memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+        "os": f"Linux {platform.release()}",
+    }
+
+
 def machine():
+    if IS_LINUX:
+        return linux_machine()
+
     def sysctl(name):
         return subprocess.check_output(["sysctl", "-n", name], text=True).strip()
 
@@ -70,7 +89,7 @@ def describe(system, binary, weights):
     if system == OURS:
         return {
             "version": f"sha256:{sha256(binary)[:12]}",
-            "device": "GPU via Metal",
+            "device": "GPU via Vulkan" if IS_LINUX else "GPU via Metal",
             "install_bytes": Path(binary).stat().st_size,
             "weight_bytes": Path(weights).stat().st_size,
         }
@@ -88,6 +107,20 @@ def parse_peak_memory(time_output, uncharged_arena_bytes):
         "uncharged_arena_mb": uncharged_arena_bytes / 1e6,
         "peak_footprint_mb": (int(found["peak memory footprint"]) + uncharged_arena_bytes) / 1e6,
     }
+
+
+def wait_with_usage(process):
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return usage
+
+
+def linux_peak_memory(usage, uncharged_arena_bytes):
+    if usage.ru_maxrss <= resource.getrusage(resource.RUSAGE_SELF).ru_maxrss:
+        raise RuntimeError("the program used less memory than this harness, and Linux then reports the harness")
+    rss_mb = usage.ru_maxrss * 1024 / 1e6
+    uncharged_mb = uncharged_arena_bytes / 1e6
+    return {"peak_rss_mb": rss_mb, "uncharged_arena_mb": uncharged_mb, "peak_footprint_mb": rss_mb + uncharged_mb}
 
 
 def to_metrics(bench, launched_ns, arrived_ns):
@@ -126,7 +159,9 @@ def measure(command, text_path, out_path):
     Path(out_path).unlink(missing_ok=True)
     bench, arrived_ns, log = None, None, []
     with tempfile.NamedTemporaryFile("r") as memory:
-        timed = ["/usr/bin/time", "-l", "-o", memory.name, *command, "--in", str(text_path), "--out", str(out_path)]
+        timed = [*command, "--in", str(text_path), "--out", str(out_path)]
+        if not IS_LINUX:
+            timed = ["/usr/bin/time", "-l", "-o", memory.name, *timed]
         launched_ns = now_ns()
         with subprocess.Popen(
             timed,
@@ -141,10 +176,13 @@ def measure(command, text_path, out_path):
                     bench, arrived_ns = json.loads(line), received_ns
                 else:
                     log.append(line)
+            usage = wait_with_usage(process) if IS_LINUX else None
         code = process.returncode
         if code != 0 or bench is None:
             raise RuntimeError(f"exit code {code}, bench line {bench}\n{''.join(log)[-4000:]}")
-        metrics = to_metrics(bench, launched_ns, arrived_ns) | parse_peak_memory(memory.read(), bench.get("arena_bytes", 0))
+        uncharged = bench.get("arena_bytes", 0)
+        peak_memory = linux_peak_memory(usage, uncharged) if IS_LINUX else parse_peak_memory(memory.read(), uncharged)
+        metrics = to_metrics(bench, launched_ns, arrived_ns) | peak_memory
     check_output(out_path, bench["audio_samples"])
     return metrics
 

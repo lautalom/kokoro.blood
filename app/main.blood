@@ -115,7 +115,7 @@ pub fn main() -> u8 {
             std.sys.IoError { path, kind } => complain("$path: ${kind.message()}")
             std.Malformed { at } => complain("the text is not UTF-8: bad byte at offset $at")
             kokoro_text.BadLexicon { at } => complain("the lexicon in the weights file is damaged at byte $at")
-            kokoro_speaker.NoSound { code } => complain("the sound output failed with macOS error $code")
+            kokoro_speaker.NoSound { code } => complain(kokoro_speaker.why_silent(code))
             e => complain(e.message())
         }
     }

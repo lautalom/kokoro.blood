@@ -172,8 +172,9 @@ priv fn Graph.matmul_into(mut g: Graph, entries: Map<str, kokoro_engine.weights.
         w.dims[0], w.dims[1], w.dims[2], bits(t.first), bits(t.dilation), bits(t.in_shift), bits(t.out_shift),
         flags, t.scale.to_u32(), t.extra.to_u32(), t.residual_repeat, t.gain.to_bits(),
     ]
-    let halves = if item == WIDE { g.split(input, w.dims[1].to_u64(), t.rows) } else { input }
-    let slots: [Slot; 8] = [halves, Slot.of_weights(w.offset), bias, t.residual ?? nothing(), g.layout.spans, g.layout.owner, out, t.moments ?? nothing()]
+    let must_split = item == WIDE && matrices_take_only_halves()
+    let source = if must_split { g.split(input, w.dims[1].to_u64(), t.rows) } else { input }
+    let slots: [Slot; 8] = [source, Slot.of_weights(w.offset), bias, t.residual ?? nothing(), g.layout.spans, g.layout.owner, out, t.moments ?? nothing()]
     let out_width = w.dims[2].to_u64()
     let tile_width = if out_width % WIDE_TILE == 0 { WIDE_TILE } else { BLOCK }
     g.plan.run(matmul_for(item, out_width), slots, args, .{
@@ -181,7 +182,7 @@ priv fn Graph.matmul_into(mut g: Graph, entries: Map<str, kokoro_engine.weights.
         group: (BLOCK, 1)
         outputs: 2
     })
-    if item == WIDE { g.plan.release(halves) }
+    if must_split { g.plan.release(source) }
 }
 
 priv fn Graph.linear(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, x: Table, t: Taps) -> Table fails { Error } {
