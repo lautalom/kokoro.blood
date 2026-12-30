@@ -77,9 +77,9 @@ The same script fails, as it should, on a program that opens a socket and on one
 > Written in Blood with hand-written Metal kernels. No Python, no espeak, no network access: the compiler rejects it.
 >
 > On an Apple M6, a five-minute chapter:
-> - 1.35 s from launch to the last word (PyTorch on the same GPU: 12.1 s, ONNX: 36 s)
-> - 52 ms from launch to first audio with `--stream` (PyTorch: 3.0 s, ONNX: 1.3 s)
-> - 183 MB peak memory (PyTorch: 2.6 GB, ONNX: 0.95 GB)
+> - 1.35 s from launch to the last word (PyTorch on the same GPU: 12.1 s, ONNX on the CPU: 36 s)
+> - 52 ms from launch to first audio with `--stream` (PyTorch: 3.1 s, ONNX: 1.3 s)
+> - 183 MB peak memory (PyTorch: 2,960 MB, ONNX: 971 MB)
 >
 > The very first launch takes about 0.3 s while macOS compiles the shaders. Weights are a separate 173 MB FP16 file; the baselines ran in FP32. Tested on one machine, with method, timing data and caveats in the repo.
 

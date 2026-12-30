@@ -138,7 +138,7 @@ export const FirstAudioScene: React.FC = () => {
   return (
     <Splash background={BACKGROUND.first}>
       <Header left="launch to first audio" right="true speed" color={CREAM} />
-      <Label color={CREAM} size={31} style={{ position: "absolute", left: 96, top: 142 }}>
+      <Label color={CREAM} size={29} style={{ position: "absolute", left: 96, top: 142 }}>
         <span style={{ color: HOT }}>$ </span>{typed}<span style={{ background: CREAM, opacity: frame % 30 < 16 && frame < ENTER ? 1 : 0 }}> </span>
       </Label>
       <div style={{ position: "absolute", left: 80, top: 218, display: "flex", alignItems: "center", gap: 64, opacity: frame >= ENTER + 4 ? 1 : 0 }}>
