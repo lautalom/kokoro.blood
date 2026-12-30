@@ -1,0 +1,12 @@
+Package {
+    name: "kokoro_engine"
+    caps: []
+    ffi: Ffi {
+        symbols: ["kb_*"]
+        macos: Link {
+            c_sources: ["shim.m"]
+            c_flags: ["-fobjc-arc", "-O2"]
+            frameworks: ["Metal", "Foundation"]
+        }
+    }
+}

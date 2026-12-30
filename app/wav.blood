@@ -1,0 +1,38 @@
+namespace kokoro
+
+const SAMPLE_RATE: u32 = 24000
+const BYTES_PER_SAMPLE: u16 = 2
+const HEADER_BYTES: u64 = 44
+const BYTES_AFTER_RIFF_SIZE: u64 = 36
+const UNKNOWN_LENGTH: u32 = 0xFFFF_FFFF
+const LOUDEST: f32 = 32767.0
+
+priv fn wav_header(pcm_bytes: Option<u64>) -> Vec<u8> {
+    let riff_bytes = UNKNOWN_LENGTH
+    let data_bytes = UNKNOWN_LENGTH
+    if pcm_bytes is .Some(n) && n + BYTES_AFTER_RIFF_SIZE < UNKNOWN_LENGTH.to_u64() {
+        riff_bytes = (n + BYTES_AFTER_RIFF_SIZE).to_u32()
+        data_bytes = n.to_u32()
+    }
+    let out: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
+    out.push_str("RIFF")
+    out.push_u32_le(riff_bytes)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(SAMPLE_RATE)
+    out.push_u32_le(SAMPLE_RATE * BYTES_PER_SAMPLE.to_u32())
+    out.push_u16_le(BYTES_PER_SAMPLE)
+    out.push_u16_le(8 * BYTES_PER_SAMPLE)
+    out.push_str("data")
+    out.push_u32_le(data_bytes)
+    out
+}
+
+priv fn push_pcm16(mut out: Vec<u8>, samples: [f32]) {
+    out.reserve(samples.len() * BYTES_PER_SAMPLE.to_u64())
+    for x in samples {
+        out.push_u16_le(std.f32.round(std.f32.clamp(x, -1.0, 1.0) * LOUDEST).to_i16().to_u16())
+    }
+}

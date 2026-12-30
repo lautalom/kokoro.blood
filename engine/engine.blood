@@ -1,0 +1,185 @@
+namespace kokoro_engine
+
+pub enum Error {
+    Weights(str)
+    Gpu(str)
+    UnknownVoice { name: str, valid: str }
+    Input(str)
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Weights(why) => "cannot use the weights: $why"
+        .Gpu(why) => "Metal failed: $why"
+        .UnknownVoice { name, valid } => "unknown voice $name, choose one of: $valid"
+        .Input(why) => "cannot speak this: $why"
+    }
+}
+
+pub const VOICE_PREFIX: str = "voice."
+pub const LEXICON: str = "g2p.lexicon"
+const MAX_TOKENS: u64 = 512
+const TOKEN_KINDS: u32 = 178
+const STYLE_ROWS: u64 = 510
+const VOICE_BYTES: u64 = STYLE_ROWS * 256 * 2
+const MODEL_LAYOUT: str = "d90e981d32fb706270ddaf3b7f02823e330aba65345d5937ddb1a4152f99bb76"
+const MOST_FRAMES_PER_TOKEN: u64 = 8
+const MOST_FRAMES: u64 = MAX_TOKENS * MOST_FRAMES_PER_TOKEN
+const DURATION_BINS: u64 = 50
+const TOKEN_ROWS_PER_BATCH: u64 = 2048
+const FRAMES_PER_BATCH: u64 = 600
+
+pub struct Utterance {
+    pub tokens: Vec<u32>
+    pub style_row: u64
+}
+
+pub struct Speech {
+    pub samples: Vec<f32>
+    pub durations: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Voice { priv entry: kokoro_engine.weights.Entry }
+
+pub linear struct Engine {
+    priv map: std.ReadMap
+    priv entries: Map<str, kokoro_engine.weights.Entry>
+    priv handle: u64
+}
+
+pub fn open(move map: std.ReadMap) -> Engine needs { kokoro_engine.gpu.Shim } fails { Error } {
+    errdefer discard_map(move map)
+    let entries = kokoro_engine.weights.parse(map.view_of())?
+    let layout = kokoro_engine.weights.model_layout(map.view_of())
+    if layout != MODEL_LAYOUT { fail .Weights("its tensors have layout $layout, this program needs $MODEL_LAYOUT: export the weights again") }
+    let handle = kokoro_engine.gpu.open(map.view_of(), KERNELS)?
+    Engine { map: move map, entries, handle }
+}
+
+priv fn discard_map(move map: std.ReadMap) {
+    let _ = try std.ReadMap.close(move map)
+}
+
+pub fn Engine.close(move e: Engine) needs { kokoro_engine.gpu.Shim } {
+    let Engine { map, handle, .. } = move e
+    kokoro_engine.gpu.close(handle)
+    discard_map(move map)
+}
+
+pub fn Engine.verify_data(e: Engine) fails { Error } {
+    kokoro_engine.weights.verify_data(e.map.view_of(), e.entries)?
+}
+
+pub fn Engine.lexicon(e: Engine) -> [u8] fails { Error } {
+    let entry = e.entries.lookup(LEXICON) ?? fail .Weights("the entry $LEXICON is missing")
+    e.map.view_of()[entry.offset..entry.offset + entry.bytes]
+}
+
+pub fn Engine.voice(e: Engine, name: str) -> Voice fails { Error } {
+    if e.entries.lookup("$VOICE_PREFIX$name") is .Some(entry) {
+        if entry.dtype != 0 || entry.bytes != VOICE_BYTES { fail .Weights("voice $name has the wrong shape") }
+        return Voice { entry }
+    }
+    let valid: Vec<str> = []
+    for key in e.entries.keys_view() {
+        if key.starts_with(VOICE_PREFIX) { valid.push(key[VOICE_PREFIX.len()..key.len()].clone()) }
+    }
+    fail .UnknownVoice { name: name.clone(), valid: std.text.join(valid, ", ") }
+}
+
+priv fn check(batch: [Utterance]) fails { Error } {
+    for u in batch {
+        let n = u.tokens.len()
+        if n < 2 || n > MAX_TOKENS { fail .Input("an utterance has $n tokens, the model takes 2 to $MAX_TOKENS") }
+        if u.style_row >= STYLE_ROWS { fail .Input("style row ${u.style_row} is past the last one, ${STYLE_ROWS - 1}") }
+        for t in u.tokens {
+            if t >= TOKEN_KINDS { fail .Input("token $t is not in the vocabulary") }
+        }
+    }
+}
+
+priv fn durations_from(logits: [f32], tokens: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..tokens {
+        let sum: f64 = 0.0
+        for b in 0..DURATION_BINS {
+            sum += 1.0 / (1.0 + (-logits[i * LOGITS_WIDTH + b].to_f64()).exp())
+        }
+        out.push(std.num.max(sum.round_ties_even().to_u32(), 1))
+    }
+    out
+}
+
+priv fn check_frames(frames: u64) fails { Error } {
+    if frames > MOST_FRAMES { fail .Weights("they stretch one sentence to $frames frames, the most the model needs is $MOST_FRAMES") }
+}
+
+priv fn check_samples(samples: [f32]) fails { Error } {
+    if !std.slice.all(samples, { x => std.f32.is_finite(x) }) {
+        fail .Gpu("it computed samples that are not numbers; --verify-weights tells whether the weights file is damaged")
+    }
+}
+
+priv fn Engine.execute(e: Engine, p: Plan, kept_bytes: u64) needs { kokoro_engine.gpu.Shim } fails { Error } {
+    kokoro_engine.gpu.reserve(e.handle, p.top, kept_bytes)?
+    for u in p.uploads {
+        kokoro_engine.gpu.write(e.handle, u.offset, u.words)
+    }
+    kokoro_engine.gpu.run(e.handle, p.list)?
+}
+
+priv fn end_within(sizes: Vec<u64>, start: u64, limit: u64) -> u64 {
+    let end = start + 1
+    let total = sizes[start]
+    while end < sizes.len() && total + sizes[end] <= limit {
+        total += sizes[end]
+        end += 1
+    }
+    end
+}
+
+pub fn Engine.synthesize(e: Engine, voice: Voice, batch: [Utterance]) -> Vec<Speech> needs { kokoro_engine.gpu.Shim } fails { Error } {
+    check(batch)?
+    let sizes = [u.tokens.len() for u in batch]
+    let out: Vec<Speech> = []
+    let start: u64 = 0
+    while start < batch.len() {
+        let end = end_within(sizes, start, TOKEN_ROWS_PER_BATCH)
+        e.speak_group(voice, batch[start..end], mut out)?
+        start = end
+    }
+    out
+}
+
+priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out: Vec<Speech>) needs { kokoro_engine.gpu.Shim } fails { Error } {
+    let file = e.map.view_of()
+    let (plan, layout, kept) = plan_durations(e.entries, file, voice.entry, group)?
+    e.execute(plan, 0)?
+    let durations: Vec<Vec<u32>> = []
+    let frames: Vec<u64> = []
+    for i in 0..group.len() {
+        let row_bytes = LOGITS_WIDTH * 4
+        let logits = kokoro_engine.gpu.read(e.handle, kept.logits.offset + layout.starts[i] * row_bytes, layout.lens[i] * LOGITS_WIDTH)
+        let d = durations_from(logits, layout.lens[i])
+        let total: u64 = 0
+        for n in d { total += n.to_u64() }
+        check_frames(total)?
+        frames.push(total)
+        durations.push(d)
+    }
+    let start: u64 = 0
+    while start < group.len() {
+        let end = end_within(frames, start, FRAMES_PER_BATCH)
+        let chosen = durations.slice(start, end)
+        let spoken = plan_audio(e.entries, file, voice.entry, kept, layout.starts.slice(start, end), [u.style_row for u in group[start..end]], chosen)?
+        e.execute(spoken.plan, kept.bytes)?
+        for i in 0..end - start {
+            let first = spoken.layout.starts[i] * SAMPLES_PER_FRAME
+            let samples = kokoro_engine.gpu.read(e.handle, spoken.audio.offset + first * 4, frames[start + i] * SAMPLES_PER_FRAME)
+            check_samples(samples)?
+            out.push(Speech { samples, durations: durations[start + i].clone() })
+        }
+        start = end
+    }
+}

@@ -1,0 +1,11 @@
+*.bin
+*.wav
+*.jsonl
+!bench/results.jsonl
+__pycache__/
+.venv/
+/build/
+node_modules/
+/video/out/
+/video/public/generated/
+/video/src/generated.json

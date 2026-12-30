@@ -1,0 +1,97 @@
+namespace kokoro_text
+
+struct TestWord {
+    word: str
+    sounds: str
+    tag: Tag = .Default
+    is_gold: bool = true
+}
+
+priv fn test_lexicon(words: Vec<TestWord>) -> Vec<u8> {
+    let records: Vec<u8> = []
+    let offsets: Vec<u8> = []
+    let count: u32 = 0
+    for i in 0..words.len() {
+        let continues = i > 0 && words[i - 1].word == words[i].word
+        if !continues {
+            offsets.push_u32_le(records.len().to_u32())
+            records.push(words[i].word.len().to_u8())
+            records.push_str(words[i].word)
+            records.push(if words[i].is_gold { 0 } else { 1 })
+            count += 1
+        }
+        let ids = sounds(words[i].sounds)
+        records.push(tag_code(words[i].tag))
+        records.push(ids.len().to_u8())
+        records.push_bytes(ids)
+    }
+    offsets.push_u32_le(records.len().to_u32())
+    let out = LEXICON_MAGIC[..].to_vec()
+    out.push_u32_le(count)
+    out.push_u32_le(records.len().to_u32())
+    out.push_bytes(offsets)
+    out.push_bytes(records)
+    out
+}
+
+priv fn small_lexicon() -> Vec<u8> {
+    test_lexicon([
+        TestWord { word: "A", sounds: "ˈA" },
+        TestWord { word: "B", sounds: "bˈi" },
+        TestWord { word: "S", sounds: "ˈɛs" },
+        TestWord { word: "U", sounds: "jˈu" },
+        TestWord { word: "apple", sounds: "ˈæpᵊl" },
+        TestWord { word: "cat", sounds: "kˈæt" },
+        TestWord { word: "dish", sounds: "dˈɪʃ", is_gold: false },
+        TestWord { word: "known", sounds: "nˈOn" },
+        TestWord { word: "make", sounds: "mˈAk" },
+        TestWord { word: "record", sounds: "ɹˈɛkəɹd" },
+        TestWord { word: "record", sounds: "ɹəkˈɔɹd", tag: .Verb },
+        TestWord { word: "this", sounds: "ðɪs" },
+        TestWord { word: "this", sounds: "ðˈɪs", tag: .BeforePause },
+        TestWord { word: "to", sounds: "tu" },
+        TestWord { word: "wait", sounds: "wˈAt" },
+        TestWord { word: "well", sounds: "wˈɛl" },
+    ])
+}
+
+test "finds every word and only those words" {
+    let lexicon = small_lexicon()
+    check_lexicon(lexicon)?
+    for word in ["A", "apple", "record", "well"] {
+        assert find_exact(lexicon, word)?.is_some()
+    }
+    for word in ["", "aardvark", "applf", "zebra"] {
+        assert find_exact(lexicon, word)?.is_none()
+    }
+}
+
+test "a capitalized word shares the lower case entry" {
+    assert find(small_lexicon(), "Apple")?.is_some()
+    assert find(small_lexicon(), "APPLE")?.is_none()
+}
+
+test "every truncation is an error and never a trap" {
+    let lexicon = small_lexicon()
+    for length in 0..lexicon.len() {
+        let is_refused = (try utterances("apple this record", lexicon[0..length])).is_err()
+        assert is_refused
+    }
+}
+
+test "any corrupt byte is an error or a valid result and never a trap" (seed: u64, mut t: std.Tape) {
+    let lexicon = small_lexicon()
+    for _ in 0..60 {
+        let at = t.pick(lexicon.len())
+        lexicon[at] = t.pick(256).to_u8()
+        let spoken = utterances("An apple to record. This well-known CAT waited, US.", lexicon) ?? []
+        assert std.slice.all(spoken, { u => u.tokens.len() <= 512 })
+    }
+}
+
+test "a sound outside the model vocab is an error" {
+    let lexicon = small_lexicon()
+    let unused_id: u8 = 7
+    lexicon[lexicon.len() - 1] = unused_id
+    assert (try utterances("well", lexicon)).is_err()
+}

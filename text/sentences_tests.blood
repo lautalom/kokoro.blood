@@ -1,0 +1,71 @@
+namespace kokoro_text
+
+priv fn split_text(text: str) -> Vec<str> {
+    let clean = canonical(text)
+    let out: Vec<str> = []
+    for range in sentence_ranges(clean) {
+        out.push(clean[range.from..range.to].to_vec().to_str() ?? "?")
+    }
+    out
+}
+
+test "splits after each kind of sentence end" {
+    assert split_text("One here. Two! Three? Four") == ["One here.", "Two!", "Three?", "Four"]
+    assert split_text("\"Go.\" She left.") == ["\"Go.\"", "She left."]
+}
+
+test "abbreviations, decimals and initials do not split" {
+    for text in [
+        "Mr. Lee met Dr. Fox at St. Mark.",
+        "It is 3.14 or 2.5 today.",
+        "J. K. Rowling wrote it.",
+        "The U.S. Army came.",
+        "See e.g. Paris and i.e. Rome vs. Berlin.",
+        "It was No. 5 of ten.",
+        "\"Stop!\" he said.",
+        "wait... what is it",
+        "1. Preheat the oven.",
+    ] {
+        assert split_text(text).len() == 1
+    }
+}
+
+test "an abbreviation can also end a sentence" {
+    assert split_text("We met at 5 p.m. The door shut.").len() == 2
+    assert split_text("Milk, eggs, etc. They left.").len() == 2
+}
+
+test "a blank line ends a sentence and a single newline does not" {
+    assert split_text("Chapter One\n\nIt began\nslowly.") == ["Chapter One", "It began slowly."]
+}
+
+test "list items and headings stand alone" {
+    assert split_text("# Tea\nYou need:\n1. Hot water\n2. Tea leaves\n10) A cup") == ["Tea", "You need:", "1. Hot water", "2. Tea leaves", "10) A cup"]
+    assert split_text("- milk\n* eggs\n• bread") == ["milk", "eggs", "bread"]
+    assert split_text("It fell to\n-5 degrees in\n1990. **Then** it\n*really* rose.") == ["It fell to -5 degrees in 1990.", "**Then** it *really* rose."]
+}
+
+priv fn visible(text: [u8]) -> Vec<u8> {
+    let out = text.to_vec()
+    out.retain { c => !is_blank(c) }
+    out
+}
+
+test "sentences keep all text in order" (seed: u64, mut t: std.Tape) {
+    let pieces = ["Mr.", " ", " ", " ", "word", "A", ".", "!", "?", "…", "\"", "'", ")", "(", "\n", "\n\n", "3.5", "e.g.", "U.S.", "你", "🙂", "é"]
+    for _ in 0..20 {
+        let text: str = ""
+        for _ in 0..t.pick(40) {
+            text.push(pieces[t.pick(pieces.len())])
+        }
+        let clean = canonical(text)
+        let joined: Vec<u8> = []
+        let reached: u64 = 0
+        for range in sentence_ranges(clean) {
+            assert range.from >= reached && range.to > range.from
+            joined.push_bytes(clean[range.from..range.to])
+            reached = range.to
+        }
+        assert visible(joined) == visible(clean)
+    }
+}

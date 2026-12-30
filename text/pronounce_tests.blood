@@ -1,0 +1,98 @@
+namespace kokoro_text
+
+priv fn said(text: str) -> str fails { BadLexicon } {
+    let out: str = ""
+    for utterance in utterances(text, small_lexicon())? {
+        out.push(spelled_sounds(utterance.tokens))
+    }
+    out
+}
+
+test "inflections follow the stem" {
+    assert said("cats")? == "kˈæts"
+    assert said("dishes")? == "dˈɪʃᵻz"
+    assert said("apple's")? == "ˈæpᵊlz"
+    assert said("waited")? == "wˈATᵻd"
+    assert said("making")? == "mˈAkɪŋ"
+    assert said("waiting")? == "wˈATɪŋ"
+}
+
+test "small words follow the next sound" {
+    assert said("the cat")? == "ðə kˈæt"
+    assert said("the apple")? == "ði ˈæpᵊl"
+    assert said("to a cat")? == "tə ɐ kˈæt"
+    assert said("to apple")? == "tʊ ˈæpᵊl"
+    assert said("an apple")? == "ɐn ˈæpᵊl"
+    assert said("this cat")? == "ðɪs kˈæt"
+    assert said("this.")? == "ðˈɪs."
+}
+
+test "homographs use nearby words and otherwise the default" {
+    assert said("record")? == "ɹˈɛkəɹd"
+    assert said("the record")? == "ðə ɹˈɛkəɹd"
+    assert said("to record this")? == "tə ɹəkˈɔɹd ðˈɪs"
+}
+
+test "compounds join and keep one main stress" {
+    assert said("well-known")? == "wˌɛlnˈOn"
+}
+
+test "an unknown word made of two known words joins them" {
+    assert said("wellknown")? == "wˈɛlnˌOn"
+}
+
+test "initialisms are spelled" {
+    assert said("U.S.")? == "jˌuˈɛs."
+    assert said("the USB cat")? == "ðə jˌuˌɛsbˈi kˈæt"
+}
+
+priv fn said_in_capitals(text: str) -> str fails { BadLexicon } {
+    let lexicon = test_lexicon([
+        TestWord { word: "I", sounds: "ˈI" },
+        TestWord { word: "IS", sounds: "ɪz" }, TestWord { word: "IS", sounds: "", tag: .Noun },
+        TestWord { word: "IT", sounds: "ɪt" }, TestWord { word: "IT", sounds: "", tag: .Noun },
+        TestWord { word: "N", sounds: "ˈɛn" }, TestWord { word: "O", sounds: "ˈO" }, TestWord { word: "S", sounds: "ˈɛs" }, TestWord { word: "T", sounds: "tˈi" },
+        TestWord { word: "do", sounds: "dˈu" },
+        TestWord { word: "don't", sounds: "dˈOnt" },
+        TestWord { word: "is", sounds: "ɪz" },
+        TestWord { word: "it", sounds: "ɪt" },
+        TestWord { word: "not", sounds: "nˌɑt" },
+    ])
+    let out: str = ""
+    for utterance in utterances(text, lexicon)? {
+        out.push(spelled_sounds(utterance.tokens))
+    }
+    out
+}
+
+test "everyday words in capitals are stressed and not spelled" {
+    assert said_in_capitals("DO NOT")? == "dˈu nˈɑt"
+    assert said_in_capitals("it IS")? == "ɪt ˈɪz"
+    assert said_in_capitals("I DON'T")? == "ˌI dˈOnt"
+    assert said_in_capitals("DO IT")? == "dˈu ˈɪt"
+}
+
+test "an acronym that looks like a word is still spelled" {
+    assert said_in_capitals("it is IT")? == "ɪt ɪz ˌItˈi"
+}
+
+test "an unknown word is always pronounced with one main stress" (seed: u64, mut t: std.Tape) {
+    let lexicon = small_lexicon()
+    let word: Vec<u8> = [0]
+    word[0] = 'o'
+    for _ in 0..t.pick(30) {
+        word.push('a' + t.pick(26).to_u8())
+    }
+    let sound = word_sound(lexicon, word, .Default, Ahead {})?
+    assert is_spoken(sound)
+    assert sound.contains(PRIMARY_STRESS)
+}
+
+test "vocab ids match config.json" {
+    assert id_of(0x3B) is .Some(1)
+    assert id_of(0x20) is .Some(SPACE_ID)
+    assert id_of(0x2C8) is .Some(PRIMARY_STRESS)
+    assert id_of(0x2CC) is .Some(SECONDARY_STRESS)
+    assert id_of(0x1D7B) is .Some(177)
+    assert id_of(0x34) is .None
+}

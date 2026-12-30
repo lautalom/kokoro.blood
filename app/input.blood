@@ -1,0 +1,28 @@
+namespace kokoro
+
+pub struct Input {
+    bytes: std.bytes.Bytes
+    source: Source
+}
+
+pub struct Source {
+    path: str
+    stat: std.sys.Stat
+}
+
+priv fn read_input(path: str) -> Input needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    let bytes = std.bytes.Bytes.new()
+    try {
+        while std.sys.Fs.read_some(fd, mut bytes)? > 0 {}
+    } catch {
+        e => fail e.with_path(path)
+    }
+    Input { bytes, source: Source { path: path.clone(), stat } }
+}
+
+priv fn source_at(path: str) -> Source needs { std.sys.Fs } fails { std.sys.IoError } {
+    Source { path: path.clone(), stat: std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? }
+}

@@ -1,0 +1,103 @@
+namespace kokoro_engine.weights
+
+const MAGIC: u64 = 0x31424F524F4B4F4B
+const VERSION: u32 = 1
+const HEADER_BYTES: u64 = 64
+const HEADER_FIELDS_BYTES: u64 = 44
+const ENTRY_BYTES: u64 = 128
+const NAME_BYTES: u64 = 64
+const OFFSET_FIELD: u64 = 88
+const DATA_ALIGN: u64 = 64
+const PAGE_BYTES: u64 = 16384
+const MAX_RANK: u32 = 4
+
+@derive(Copy)
+pub struct Entry {
+    pub dtype: u32
+    pub dims: [u32; 4]
+    pub offset: u64
+    pub bytes: u64
+    pub crc: u32
+}
+
+priv fn dtype_bytes(dtype: u32) -> u64 fails { kokoro_engine.Error } {
+    match dtype {
+        0 => 2
+        1 => 4
+        2 => 1
+        3 => 4
+        _ => fail .Weights("an entry has the unknown type $dtype")
+    }
+}
+
+priv fn product_within(dims: [u32; 4], unit: u64, limit: u64) -> u64 fails { kokoro_engine.Error } {
+    let total = unit
+    for d in dims {
+        let size = d.to_u64()
+        if size == 0 || total > limit / size { fail .Weights("an entry is larger than the file") }
+        total *= size
+    }
+    total
+}
+
+pub fn parse(file: [u8]) -> Map<str, Entry> fails { kokoro_engine.Error } {
+    let size = file.len()
+    if size < HEADER_BYTES { fail .Weights("the file has $size bytes, too few for a header") }
+    if std.bytes.load_u64_le(file, 0) != MAGIC { fail .Weights("this is not a KOKOROB1 file") }
+    let version = std.bytes.load_u32_le(file, 8)
+    if version != VERSION { fail .Weights("the file has version $version, this program reads version $VERSION") }
+    let count = std.bytes.load_u32_le(file, 12).to_u64()
+    let index_offset = std.bytes.load_u64_le(file, 16)
+    let index_bytes = std.bytes.load_u64_le(file, 24)
+    let file_bytes = std.bytes.load_u64_le(file, 32)
+    if file_bytes != size { fail .Weights("the header says $file_bytes bytes but the file has $size: it is truncated or damaged") }
+    if size % PAGE_BYTES != 0 { fail .Weights("the file size is not a multiple of $PAGE_BYTES") }
+    if index_bytes != count * ENTRY_BYTES || index_offset < HEADER_FIELDS_BYTES || index_offset > size || index_bytes > size - index_offset {
+        fail .Weights("the index does not fit in the file")
+    }
+    let index = file[index_offset..index_offset + index_bytes]
+    if std.hash.crc32(index) != std.bytes.load_u32_le(file, 40) { fail .Weights("the index checksum does not match: the file is damaged") }
+    let entries: Map<str, Entry> = Map.new()
+    for i in 0..count {
+        let row = index[i * ENTRY_BYTES..(i + 1) * ENTRY_BYTES]
+        let name_end = std.bytes.find_byte(row, 0, NAME_BYTES, 0)
+        let name = std.text.from_utf8_slice(row[0..name_end]) catch { _ => fail .Weights("an entry name is not text") }
+        let dtype = std.bytes.load_u32_le(row, 64)
+        if std.bytes.load_u32_le(row, 68) > MAX_RANK { fail .Weights("$name has too many dimensions") }
+        let dims: [u32; 4] = [
+            std.bytes.load_u32_le(row, 72),
+            std.bytes.load_u32_le(row, 76),
+            std.bytes.load_u32_le(row, 80),
+            std.bytes.load_u32_le(row, 84),
+        ]
+        let offset = std.bytes.load_u64_le(row, OFFSET_FIELD)
+        let bytes = std.bytes.load_u64_le(row, 96)
+        if offset % DATA_ALIGN != 0 || offset > size || bytes > size - offset { fail .Weights("$name lies outside the file") }
+        if product_within(dims, dtype_bytes(dtype)?, size)? != bytes { fail .Weights("$name has a size that does not match its shape") }
+        entries.insert(name, Entry { dtype, dims, offset, bytes, crc: std.bytes.load_u32_le(row, 104) })
+    }
+    entries
+}
+
+pub fn model_layout(file: [u8]) -> str {
+    let start = std.bytes.load_u64_le(file, 16)
+    let index = file[start..start + std.bytes.load_u64_le(file, 24)]
+    let shapes: Vec<u8> = []
+    for i in 0..index.len() / ENTRY_BYTES {
+        let shape = index[i * ENTRY_BYTES..i * ENTRY_BYTES + OFFSET_FIELD]
+        if !shape.starts_with(kokoro_engine.VOICE_PREFIX) && !shape.starts_with(kokoro_engine.LEXICON) {
+            shapes.push_bytes(shape)
+        }
+    }
+    let digest = std.crypto.sha256(shapes)
+    let layout: str = ""
+    std.enc.push_hex(mut layout, digest, digest.len())
+    layout
+}
+
+pub fn verify_data(file: [u8], entries: Map<str, Entry>) fails { kokoro_engine.Error } {
+    for name in entries.keys_view() {
+        let e = entries.lookup(name) ?? continue
+        if std.hash.crc32(file[e.offset..e.offset + e.bytes]) != e.crc { fail .Weights("$name has a wrong checksum: the file is damaged") }
+    }
+}

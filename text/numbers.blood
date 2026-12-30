@@ -1,0 +1,155 @@
+namespace kokoro_text
+
+const MOST_DIGITS_READ_AS_A_NUMBER: u64 = 18
+
+const UNDER_TWENTY: [str; 20] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+]
+const TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+const SCALES: [str; 6] = ["", " thousand", " million", " billion", " trillion", " quadrillion"]
+const IRREGULAR_ORDINALS: [(str, str); 7] = [
+    ("one", "first"), ("two", "second"), ("three", "third"), ("five", "fifth"),
+    ("eight", "eighth"), ("nine", "ninth"), ("twelve", "twelfth"),
+]
+
+priv fn push_spaced(mut out: str, word: str) {
+    if out.len() > 0 {
+        out.push(" ")
+    }
+    out.push(word)
+}
+
+priv fn push_under_thousand(mut out: str, n: u64) {
+    if n >= 100 {
+        push_spaced(mut out, UNDER_TWENTY[n / 100])
+        out.push(" hundred")
+    }
+    let rest = n % 100
+    if rest >= 20 {
+        push_spaced(mut out, TENS[rest / 10])
+        if rest % 10 > 0 {
+            push_spaced(mut out, UNDER_TWENTY[rest % 10])
+        }
+    } else if rest > 0 {
+        push_spaced(mut out, UNDER_TWENTY[rest])
+    }
+}
+
+priv fn cardinal(n: u64) -> str {
+    if n == 0 {
+        return "zero"
+    }
+    let out: str = ""
+    let scale: u64 = 1_000_000_000_000_000
+    for i in 0..6 {
+        let part = n / scale % 1000
+        if part > 0 {
+            push_under_thousand(mut out, part)
+            out.push(SCALES[5 - i])
+        }
+        scale = std.num.max(scale / 1000, 1)
+    }
+    out
+}
+
+priv fn split_last_word(words: str) -> (str, str) {
+    let at = (words.rfind(" ") ?? 0)
+    if at == 0 { ("", words.clone()) } else { (words[0..at + 1].clone(), words[at + 1..].clone()) }
+}
+
+priv fn ordinal(n: u64) -> str {
+    let (out, last) = split_last_word(cardinal(n))
+    for pair in IRREGULAR_ORDINALS {
+        if pair.0 == last {
+            out.push(pair.1)
+            return out
+        }
+    }
+    if last.ends_with("y") {
+        out.push(last[0..last.len() - 1])
+        out.push("ieth")
+    } else {
+        out.push(last)
+        out.push("th")
+    }
+    out
+}
+
+priv fn plural(words: str) -> str {
+    let (out, last) = split_last_word(words)
+    if last.ends_with("y") {
+        out.push(last[0..last.len() - 1])
+        out.push("ies")
+    } else {
+        out.push(last)
+        out.push(if last.ends_with("x") { "es" } else { "s" })
+    }
+    out
+}
+
+priv fn year(n: u64) -> str {
+    let century = n / 100
+    let rest = n % 100
+    if century == 0 || (century % 10 == 0 && rest < 10) {
+        return cardinal(n)
+    }
+    let out = cardinal(century)
+    if rest == 0 {
+        out.push(" hundred")
+    } else {
+        out.push(if rest < 10 { " oh " } else { " " })
+        out.push(cardinal(rest))
+    }
+    out
+}
+
+priv fn digit_by_digit(digits: [u8]) -> str {
+    let out: str = ""
+    for c in digits {
+        if is_digit(c) {
+            push_spaced(mut out, UNDER_TWENTY[(c - '0').to_u64()])
+        }
+    }
+    out
+}
+
+priv fn value_of(digits: [u8]) -> Option<u64> {
+    let value: u64 = 0
+    let count: u64 = 0
+    for c in digits {
+        if is_digit(c) {
+            count += 1
+            if count > MOST_DIGITS_READ_AS_A_NUMBER {
+                return .None
+            }
+            value = value * 10 + (c - '0').to_u64()
+        }
+    }
+    .Some(value)
+}
+
+priv fn whole_number(digits: [u8]) -> str {
+    let is_code = digits.len() > 1 && digits[0] == '0'
+    if !is_code && value_of(digits) is .Some(n) {
+        if digits.len() == 4 && all_digits(digits) { year(n) } else { cardinal(n) }
+    } else {
+        digit_by_digit(digits)
+    }
+}
+
+priv fn number_inside_word(digits: [u8]) -> str {
+    let is_long = digits.len() > 4
+    if is_long || digits[0] == '0' {
+        return digit_by_digit(digits)
+    }
+    let is_round = ends_with(digits, "00")
+    if digits.len() == 3 && !is_round {
+        let out = digit_by_digit(digits[0..1])
+        let rest = value_of(digits[1..]) ?? 0
+        out.push(if rest < 10 { " oh " } else { " " })
+        out.push(cardinal(rest))
+        return out
+    }
+    whole_number(digits)
+}

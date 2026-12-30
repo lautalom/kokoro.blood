@@ -1,0 +1,43 @@
+namespace kokoro_text
+
+priv fn is_upper_letter(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_lower_letter(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_letter(c: u8) -> bool { is_upper_letter(c) || is_lower_letter(c) }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_lower(word: [u8]) -> bool { !std.slice.any(word, { c => is_upper_letter(c) }) }
+priv fn is_upper(word: [u8]) -> bool { !std.slice.any(word, { c => is_lower_letter(c) }) }
+priv fn all_letters(word: [u8]) -> bool { word.len() > 0 && std.slice.all(word, { c => is_letter(c) }) }
+priv fn all_digits(word: [u8]) -> bool { word.len() > 0 && std.slice.all(word, { c => is_digit(c) }) }
+priv fn has_letter(word: [u8]) -> bool { std.slice.any(word, { c => is_letter(c) }) }
+priv fn has_digit(word: [u8]) -> bool { std.slice.any(word, { c => is_digit(c) }) }
+priv fn has_byte(word: [u8], wanted: u8) -> bool { std.slice.any(word, { c => c == wanted }) }
+
+priv fn ends_with(word: [u8], suffix: [u8]) -> bool {
+    word.len() >= suffix.len() && word[word.len() - suffix.len()..] == suffix
+}
+
+priv fn starts_with(word: [u8], prefix: [u8]) -> bool {
+    word.len() >= prefix.len() && word[0..prefix.len()] == prefix
+}
+
+priv fn lowered(word: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(word.len())
+    for c in word {
+        out.push(if is_upper_letter(c) { c + 32 } else { c })
+    }
+    out
+}
+
+priv fn listed(words: [u8], word: [u8]) -> bool {
+    let from: u64 = 0
+    for i in 0..words.len() {
+        if words[i] == ' ' {
+            if words[from..i] == word {
+                return true
+            }
+            from = i + 1
+        }
+    }
+    words[from..] == word
+}

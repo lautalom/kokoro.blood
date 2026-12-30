@@ -1,0 +1,81 @@
+namespace kokoro_text
+
+const BEFORE_NOUNS: str = "a an the this that these those my your his her its our their no any some every each another of in on for with by from at about into whose what which"
+const BEFORE_VERBS: str = "to will would can could should shall may might must cannot can't won't wouldn't couldn't shouldn't don't didn't doesn't do does did not i you we they who let's please i'll you'll we'll they'll he'll she'll it'll i'd you'd we'd they'd he'd she'd never"
+const BEFORE_THIRD_PERSON: str = "he she it who that which"
+const BEFORE_PAST: str = "have has had having i've you've we've they've i he she we they was were been being"
+const BEFORE_PLAIN_VERB: str = "to will would can could should shall may might must cannot can't won't don't didn't doesn't do does did"
+const AFTER_VERBS: str = "the a an my your his her its our their this these those them him me us it"
+const AFTER_NOUNS: str = "of is was are were has had will would"
+const BEFORE_DEMONSTRATIVES: str = "to of in on at for with from by about like than"
+const ADVERBS_INSIDE_VERBS: str = "never ever just already also always not often only"
+const NOT_PLURAL: str = "is was has does this his its us as yes always perhaps"
+const FORMS_OF_BE: str = "am is are was were be been being get got i'm he's she's it's we're you're they're"
+const BEFORE_LETTER_NAMES: str = "vitamin plan grade type section class letter group point part an the"
+const WORDS_EVEN_IN_CAPITALS: str = "the is be as he in me or oh hi ah add"
+const WORDS_OR_ACRONYMS: str = "it us who"
+const BESIDE_SHOUTED_PRONOUNS: str = "do does did is was will can if not that let has get"
+
+priv fn neighbor(tokens: Vec<Token>, i: u64) -> Vec<u8> {
+    if i < tokens.len() && !tokens[i].is_mark { lowered(tokens[i].text) } else { [] }
+}
+
+priv fn is_shouted_verb(tokens: Vec<Token>, i: u64) -> bool {
+    i < tokens.len() && is_upper(tokens[i].text) && listed(BESIDE_SHOUTED_PRONOUNS, neighbor(tokens, i))
+}
+
+priv fn is_acronym(tokens: Vec<Token>, i: u64, word: [u8]) -> bool {
+    if listed("am", word) {
+        return !(i > 0 && listed("i", neighbor(tokens, i - 1)))
+    }
+    if listed(WORDS_OR_ACRONYMS, word) {
+        return !(is_shouted_verb(tokens, i + 1) || (i > 0 && is_shouted_verb(tokens, i - 1)))
+    }
+    !listed(WORDS_EVEN_IN_CAPITALS, word)
+}
+
+priv fn guessed_tag(tokens: Vec<Token>, i: u64, ahead: Ahead) -> Tag {
+    let text = tokens[i].text.view_of()
+    let previous: Vec<u8> = if i > 0 { neighbor(tokens, i - 1) } else { [] }
+    if i > 1 && listed(ADVERBS_INSIDE_VERBS, previous) {
+        previous = neighbor(tokens, i - 2)
+    }
+    let next = neighbor(tokens, i + 1)
+    let word = lowered(text)
+    if listed("A", text) {
+        let is_letter_name = i > 0 && (next.len() == 0 || listed(BEFORE_LETTER_NAMES, previous))
+        return if is_letter_name { .Name } else { .Default }
+    }
+    if text.len() > 1 && is_upper(text) {
+        return if is_acronym(tokens, i, word) { .Name } else { .Default }
+    }
+    if listed("used", word) {
+        return if ahead.is_to && !listed(FORMS_OF_BE, previous) { .Past } else { .Default }
+    }
+    if listed("that", word) {
+        let opens_clause = previous.len() == 0 && listed("is was", next)
+        let is_asked_about = i == 1 && listed("is was", previous)
+        return if next.len() == 0 || opens_clause || is_asked_about || listed(BEFORE_DEMONSTRATIVES, previous) { .Demonstrative } else { .Default }
+    }
+    if listed("read wound reread", word) {
+        if listed(BEFORE_NOUNS, previous) {
+            return .Noun
+        }
+        let is_wound_around = listed("wound", word) && listed(AFTER_VERBS, next)
+        return if is_wound_around || listed(BEFORE_PAST, previous) { .Past } else { .Default }
+    }
+    let is_plural = ends_with(word, "s")
+    let follows_plural = ends_with(previous, "s") && !ends_with(previous, "ss") && !ends_with(previous, "ous") && !ends_with(previous, "'s") && !listed(NOT_PLURAL, previous)
+    let agrees = if is_plural { listed(BEFORE_THIRD_PERSON, previous) } else { follows_plural && next.len() > 0 && !listed(AFTER_NOUNS, next) }
+    let is_verb = agrees || listed(BEFORE_VERBS, previous)
+    if is_verb {
+        return .Verb
+    }
+    if listed(BEFORE_NOUNS, previous) || listed(AFTER_NOUNS, next) {
+        return .Noun
+    }
+    if listed(AFTER_VERBS, next) {
+        return .Verb
+    }
+    if i > 0 && is_upper_letter(text[0]) { .Name } else { .Default }
+}

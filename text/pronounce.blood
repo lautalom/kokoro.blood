@@ -1,0 +1,480 @@
+namespace kokoro_text
+
+const LONGEST_COMPOUND_PARTS: u64 = 8
+const SHORTEST_JOINED_WORD: u64 = 4
+const LONGEST_JOINED_WORDS: u64 = 30
+const FLAP: u8 = 36
+const T: u8 = 62
+const D: u8 = 46
+
+const UNVOICED_BEFORE_S: [bool; 256] = ids_in("ptkfθ")
+const HISSING: [bool; 256] = ids_in("szʃʒʧʤ")
+const UNVOICED_BEFORE_D: [bool; 256] = ids_in("pkfθʃsʧ")
+const FLAPS_NEXT_T: [bool; 256] = ids_in("AIOWYiuæɑəɛɪɹʊʌ")
+const LONG_SOUNDS: [bool; 256] = ids_in("AIOQWYʤʧ")
+
+@derive(Copy, Eq)
+enum Stress {
+    Keep
+    Remove
+    Demote
+    Letters
+    Capital
+    Shout
+}
+
+@derive(Copy, Eq)
+enum Next {
+    Pause
+    Vowel
+    Consonant
+}
+
+@derive(Copy)
+struct Ahead {
+    next: Next = .Pause
+    is_to: bool = false
+}
+
+priv fn has_vowel(sound: [u8]) -> bool {
+    std.slice.any(sound, { id => VOWELS[id.to_u64()] })
+}
+
+priv fn without(sound: [u8], unwanted: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for id in sound {
+        if id != unwanted {
+            out.push(id)
+        }
+    }
+    out
+}
+
+priv fn swapped(sound: [u8], from: u8, to: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for id in sound {
+        out.push(if id == from { to } else { id })
+    }
+    out
+}
+
+priv fn stress_first_vowel(sound: [u8], mark: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let is_marked = false
+    for id in sound {
+        if !is_marked && VOWELS[id.to_u64()] {
+            out.push(mark)
+            is_marked = true
+        }
+        out.push(id)
+    }
+    out
+}
+
+priv fn stressed(move sound: Vec<u8>, stress: Stress) -> Vec<u8> {
+    let has_primary = sound.contains(PRIMARY_STRESS)
+    let is_plain = !has_primary && !sound.contains(SECONDARY_STRESS)
+    match stress {
+        .Keep => sound
+        .Remove => without(without(sound, PRIMARY_STRESS), SECONDARY_STRESS)
+        .Demote => if has_primary { demoted(sound) } else { sound }
+        .Letters => if has_primary {
+            demoted(sound)
+        } else if is_plain {
+            stress_first_vowel(sound, SECONDARY_STRESS)
+        } else {
+            sound
+        }
+        .Capital => if is_plain { stress_first_vowel(sound, SECONDARY_STRESS) } else { sound }
+        .Shout => if is_plain {
+            stress_first_vowel(sound, PRIMARY_STRESS)
+        } else if has_primary {
+            sound
+        } else {
+            swapped(sound, SECONDARY_STRESS, PRIMARY_STRESS)
+        }
+    }
+}
+
+priv fn demoted(sound: [u8]) -> Vec<u8> {
+    swapped(without(sound, SECONDARY_STRESS), PRIMARY_STRESS, SECONDARY_STRESS)
+}
+
+priv fn looking_past(ahead: Ahead, sound: [u8], word: [u8]) -> Ahead {
+    let is_to = listed("to To", word)
+    for id in sound {
+        let i = id.to_u64()
+        if PAUSES[i] {
+            return Ahead { next: .Pause, is_to }
+        }
+        if VOWELS[i] {
+            return Ahead { next: .Vowel, is_to }
+        }
+        if CONSONANTS[i] {
+            return Ahead { next: .Consonant, is_to }
+        }
+    }
+    Ahead { next: ahead.next, is_to }
+}
+
+priv fn spelled(lexicon: [u8], word: [u8]) -> Option<Vec<u8>> fails { BadLexicon } {
+    let letters: Vec<u8> = []
+    for c in word {
+        if is_letter(c) {
+            let upper: u8 = if is_lower_letter(c) { c - 32 } else { c }
+            let .Some(entry) = find_gold(lexicon, [upper])? else { return .None }
+            letters.push_bytes(variant(lexicon, entry, .Default)? ?? Vec.new())
+        }
+    }
+    let out = stressed(move letters, .Letters)
+    let last: Option<u64> = .None
+    for i in 0..out.len() {
+        if out[i] == SECONDARY_STRESS {
+            last = .Some(i)
+        }
+    }
+    if last is .Some(i) {
+        out[i] = PRIMARY_STRESS
+    }
+    .Some(out)
+}
+
+priv fn is_known(lexicon: [u8], word: [u8]) -> bool fails { BadLexicon } {
+    if find(lexicon, word)? is .Some(_) {
+        return true
+    }
+    if !all_letters(word) {
+        return false
+    }
+    word.len() == 1 || is_upper(word[1..])
+}
+
+priv fn look_up(lexicon: [u8], text: [u8], tag: Tag, stress: Stress, ahead: Ahead) -> Option<Vec<u8>> fails { BadLexicon } {
+    let is_lowered = is_upper(text) && find_gold(lexicon, text)?.is_none()
+    let word = if is_lowered { lowered(text) } else { text.to_vec() }
+    let is_acronym = is_lowered && tag == .Name
+    let sound: Option<Vec<u8>> = .None
+    if find(lexicon, word)? is .Some(entry) && (entry.is_gold || !is_acronym) {
+        if ahead.next == .Pause {
+            sound = variant(lexicon, entry, .BeforePause)?
+        }
+        if sound.is_none() {
+            sound = variant(lexicon, entry, tag)?
+        }
+        if sound.is_none() {
+            sound = variant(lexicon, entry, .Default)?
+        }
+    }
+    if sound is .Some(ids) && ids.len() > 0 {
+        return .Some(stressed(ids.clone(), stress))
+    }
+    spelled(lexicon, word)?
+}
+
+priv fn with_s(move stem: Vec<u8>) -> Vec<u8> {
+    if stem.len() > 0 {
+        let last = stem[stem.len() - 1].to_u64()
+        push_sounds(mut stem, if UNVOICED_BEFORE_S[last] { "s" } else if HISSING[last] { "ᵻz" } else { "z" })
+    }
+    stem
+}
+
+priv fn flap_final_t(mut stem: Vec<u8>) {
+    let n = stem.len()
+    if n > 1 && stem[n - 1] == T && FLAPS_NEXT_T[stem[n - 2].to_u64()] {
+        stem[n - 1] = FLAP
+    }
+}
+
+priv fn with_ed(move stem: Vec<u8>) -> Vec<u8> {
+    if stem.len() > 0 {
+        let last = stem[stem.len() - 1]
+        flap_final_t(mut stem)
+        push_sounds(mut stem, if UNVOICED_BEFORE_D[last.to_u64()] {
+            "t"
+        } else if last == D || last == T {
+            "ᵻd"
+        } else {
+            "d"
+        })
+    }
+    stem
+}
+
+priv fn with_ing(move stem: Vec<u8>) -> Vec<u8> {
+    flap_final_t(mut stem)
+    push_sounds(mut stem, "ɪŋ")
+    stem
+}
+
+priv fn s_stem(lexicon: [u8], word: [u8]) -> Option<Vec<u8>> fails { BadLexicon } {
+    let n = word.len()
+    if n < 3 || !ends_with(word, "s") {
+        return .None
+    }
+    if !ends_with(word, "ss") && is_known(lexicon, word[0..n - 1])? {
+        return .Some(word[0..n - 1].to_vec())
+    }
+    let is_es = n > 4 && ends_with(word, "es") && !ends_with(word, "ies")
+    if (is_es || ends_with(word, "'s")) && is_known(lexicon, word[0..n - 2])? {
+        return .Some(word[0..n - 2].to_vec())
+    }
+    if n > 4 && ends_with(word, "ies") {
+        let stem = word[0..n - 3].to_vec()
+        stem.push('y')
+        if is_known(lexicon, stem)? {
+            return .Some(stem)
+        }
+    }
+    .None
+}
+
+priv fn ed_stem(lexicon: [u8], word: [u8]) -> Option<Vec<u8>> fails { BadLexicon } {
+    let n = word.len()
+    if n < 4 || !ends_with(word, "d") {
+        return .None
+    }
+    if !ends_with(word, "dd") && is_known(lexicon, word[0..n - 1])? {
+        return .Some(word[0..n - 1].to_vec())
+    }
+    if n > 4 && ends_with(word, "ed") && !ends_with(word, "eed") && is_known(lexicon, word[0..n - 2])? {
+        return .Some(word[0..n - 2].to_vec())
+    }
+    if n > 4 && ends_with(word, "ied") {
+        let stem = word[0..n - 3].to_vec()
+        stem.push('y')
+        if is_known(lexicon, stem)? {
+            return .Some(stem)
+        }
+    }
+    .None
+}
+
+priv fn ing_stem(lexicon: [u8], word: [u8]) -> Option<Vec<u8>> fails { BadLexicon } {
+    let n = word.len()
+    if n < 5 || !ends_with(word, "ing") {
+        return .None
+    }
+    if n > 5 && is_known(lexicon, word[0..n - 3])? {
+        return .Some(word[0..n - 3].to_vec())
+    }
+    let stem = word[0..n - 3].to_vec()
+    stem.push('e')
+    if is_known(lexicon, stem)? {
+        return .Some(stem)
+    }
+    let is_doubled = n > 5 && word[n - 4] == word[n - 5] && listed("b c d g k l m n p r s t v x z", word[n - 4..n - 3])
+    if (is_doubled || (n > 5 && ends_with(word, "cking"))) && is_known(lexicon, word[0..n - 4])? {
+        return .Some(word[0..n - 4].to_vec())
+    }
+    .None
+}
+
+priv fn inflected(lexicon: [u8], word: [u8], tag: Tag, stress: Stress, ahead: Ahead) -> Option<Vec<u8>> fails { BadLexicon } {
+    if s_stem(lexicon, word)? is .Some(stem) && look_up(lexicon, stem, tag, stress, ahead)? is .Some(sound) {
+        return .Some(with_s(sound.clone()))
+    }
+    if ed_stem(lexicon, word)? is .Some(stem) && look_up(lexicon, stem, tag, stress, ahead)? is .Some(sound) {
+        return .Some(with_ed(sound.clone()))
+    }
+    let ing_stress: Stress = if stress == .Keep { .Capital } else { stress }
+    if ing_stem(lexicon, word)? is .Some(stem) && look_up(lexicon, stem, tag, ing_stress, ahead)? is .Some(sound) {
+        return .Some(with_ing(sound.clone()))
+    }
+    .None
+}
+
+priv fn special_sound(word: [u8], tag: Tag, ahead: Ahead) -> Option<str> {
+    let is_pause = ahead.next == .Pause
+    if listed("the The", word) || (listed("THE", word) && tag != .Name) {
+        .Some(if ahead.next == .Vowel { "ði" } else { "ðə" })
+    } else if listed("a", word) || (listed("A", word) && tag != .Name) {
+        .Some("ɐ")
+    } else if listed("A", word) {
+        .Some("ˈA")
+    } else if listed("an An", word) {
+        .Some("ɐn")
+    } else if listed("I", word) {
+        .Some("ˌI")
+    } else if listed("am", word) && !is_pause {
+        .Some("ɐm")
+    } else if listed("to To", word) && !is_pause {
+        .Some(if ahead.next == .Vowel { "tʊ" } else { "tə" })
+    } else if listed("wifi", lowered(word)) {
+        .Some("wˈIfˌI")
+    } else if listed("'ve 'VE", word) {
+        .Some("əv")
+    } else if listed("'re 'RE", word) {
+        .Some("əɹ")
+    } else if listed("in In", word) {
+        .Some(if is_pause || tag == .Adverb { "ˈɪn" } else { "ɪn" })
+    } else {
+        .None
+    }
+}
+
+priv fn is_initialism(word: [u8]) -> bool {
+    let letters: u64 = 0
+    let dots: u64 = 0
+    let run: u64 = 0
+    for i in 0..word.len() {
+        if word[i] == '.' {
+            dots += if i > 0 && i + 1 < word.len() { 1 } else { 0 }
+            run = 0
+        } else if is_letter(word[i]) {
+            letters += 1
+            run += 1
+            if run > 2 {
+                return false
+            }
+        } else {
+            return false
+        }
+    }
+    dots > 0 && letters > 1
+}
+
+priv fn known_sound(lexicon: [u8], text: [u8], tag: Tag, ahead: Ahead) -> Option<Vec<u8>> fails { BadLexicon } {
+    if special_sound(text, tag, ahead) is .Some(sound) {
+        return .Some(sounds(sound))
+    }
+    if is_initialism(text) {
+        return spelled(lexicon, text)?
+    }
+    let stress: Stress = if is_lower(text) { .Keep } else if is_upper(text) { .Shout } else { .Capital }
+    let word = text.to_vec()
+    let is_simple_case = is_upper(text) || (text.len() > 1 && is_lower(text[1..]))
+    if text.len() > 1 && !is_lower(text) && is_simple_case && (tag != .Name || text.len() > 7 || has_byte(text, '\'')) && find(lexicon, text)?.is_none() {
+        let lower = lowered(text)
+        if find(lexicon, lower)?.is_some() || inflected(lexicon, lower, tag, stress, ahead)?.is_some() {
+            word = lower
+        }
+    }
+    if is_known(lexicon, word)? {
+        return look_up(lexicon, word, tag, stress, ahead)?
+    }
+    inflected(lexicon, word, tag, stress, ahead)?
+}
+
+priv fn joined_words_sound(lexicon: [u8], word: [u8]) -> Option<Vec<u8>> fails { BadLexicon } {
+    if word.len() < 2 * SHORTEST_JOINED_WORD || word.len() > LONGEST_JOINED_WORDS {
+        return .None
+    }
+    for back in SHORTEST_JOINED_WORD..=word.len() - SHORTEST_JOINED_WORD {
+        let split = word.len() - back
+        let is_rare_end = find(lexicon, word[split..])? is .Some(entry) && !entry.is_gold
+        if !is_rare_end && find_gold(lexicon, word[0..split])?.is_some() && known_sound(lexicon, word[split..], .Default, Ahead { next: .Consonant })? is .Some(second) {
+            let joined = known_sound(lexicon, word[0..split], .Default, Ahead { next: .Consonant })? ?? Vec.new()
+            joined.push_bytes(stressed(second.clone(), .Demote))
+            return .Some(joined)
+        }
+    }
+    .None
+}
+
+priv fn guessed_sound(lexicon: [u8], text: [u8]) -> Vec<u8> fails { BadLexicon } {
+    let lower = lowered(text)
+    let is_possessive = ends_with(lower, "'s")
+    if is_possessive {
+        lower.truncate(lower.len() - 2)
+    }
+    lower.retain { c => is_letter(c) }
+    let has_vowel_letter = std.slice.any(lower, { c => listed("a e i o u y", [c]) })
+    let sound = if !has_vowel_letter {
+        spelled(lexicon, lower)? ?? Vec.new()
+    } else if joined_words_sound(lexicon, lower)? is .Some(joined) {
+        joined.clone()
+    } else {
+        sound_from_letters(lower)
+    }
+    if is_possessive { with_s(move sound) } else { sound }
+}
+
+priv fn compound_parts(text: [u8]) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    for i in 1..text.len() {
+        let is_hyphen = text[i] == '-' || text[i - 1] == '-'
+        let is_hump = is_lower_letter(text[i - 1]) && is_upper_letter(text[i])
+        let from = if ends.len() == 0 { 0 } else { ends[ends.len() - 1] }
+        let is_plural_like = i == from + 1 && i + 1 < text.len() && is_upper_letter(text[i - 1]) && is_upper_letter(text[i]) && is_lower_letter(text[i + 1])
+        let is_contraction = text[i] == '\'' && i + 1 < text.len() && !ends_with(text[i..], "'s")
+        if is_hyphen || is_hump || is_plural_like || is_contraction {
+            ends.push(i)
+        }
+    }
+    ends.push(text.len())
+    ends
+}
+
+priv fn word_sound(lexicon: [u8], text: [u8], tag: Tag, last_ahead: Ahead) -> Vec<u8> fails { BadLexicon } {
+    let ends = compound_parts(text)
+    let count = ends.len()
+    let parts: Vec<Vec<u8>> = []
+    let texts: Vec<u64> = []
+    let ahead = last_ahead
+    let right = count
+    while right > 0 {
+        let to = ends[right - 1]
+        let left = if right > LONGEST_COMPOUND_PARTS { right - LONGEST_COMPOUND_PARTS } else { 0 }
+        let found: Option<Vec<u8>> = .None
+        let from: u64 = 0
+        while left < right {
+            from = if left == 0 { 0 } else { ends[left - 1] }
+            found = if listed("-", text[from..to]) { .Some([]) } else { known_sound(lexicon, text[from..to], tag, ahead)? }
+            if found.is_some() {
+                break
+            }
+            left += 1
+        }
+        if found.is_none() {
+            left = right - 1
+            found = .Some(guessed_sound(lexicon, text[from..to])?)
+        }
+        let sound = found ?? []
+        ahead = looking_past(ahead, sound, text[from..to])
+        if sound.len() > 0 {
+            parts.push(sound)
+            texts.push(to - from)
+        }
+        right = left
+    }
+    parts.reverse()
+    texts.reverse()
+    balance_stress(mut parts, texts)
+    let out: Vec<u8> = []
+    for part in parts {
+        out.push_bytes(part)
+    }
+    out
+}
+
+priv fn sound_weight(sound: [u8]) -> u64 {
+    let weight: u64 = 0
+    for id in sound {
+        weight += if LONG_SOUNDS[id.to_u64()] { 2 } else { 1 }
+    }
+    weight
+}
+
+priv fn balance_stress(mut parts: Vec<Vec<u8>>, lengths: [u64]) {
+    let count = parts.len()
+    if count == 2 && lengths[0] == 1 {
+        parts[1] = stressed(parts[1].clone(), .Demote)
+        return
+    }
+    let ranks: Vec<(u64, u64, u64)> = []
+    let primaries: u64 = 0
+    for i in 0..count {
+        let primary: u64 = if parts[i].contains(PRIMARY_STRESS) { 1 } else { 0 }
+        primaries += primary
+        ranks.push((primary, sound_weight(parts[i]), i))
+    }
+    if count < 2 || primaries <= (count + 1) / 2 {
+        return
+    }
+    ranks.sort()
+    for k in 0..count / 2 {
+        let i = ranks[k].2
+        parts[i] = stressed(parts[i].clone(), .Demote)
+    }
+}

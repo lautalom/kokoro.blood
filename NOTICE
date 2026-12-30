@@ -1,0 +1,39 @@
+kokoro.blood
+Copyright 2026 Lautaro Lombardi
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The weights file (weights.bin) is a converted copy of other people's work:
+
+- Kokoro-82M model weights and voices, by hexgrad, Apache License 2.0.
+  https://huggingface.co/hexgrad/Kokoro-82M
+  Changes: weight norm fused, tensors converted to FP16 and packed into one file.
+- The American voices were read from the voices-v1.0.bin packaged by kokoro-onnx,
+  Copyright (c) 2025 github.com/thewh1teagle, MIT License.
+  https://github.com/thewh1teagle/kokoro-onnx
+- The pronunciation dictionary and its reading rules come from misaki, by hexgrad,
+  Apache License 2.0. The letter-to-sound table in text/letters_table.blood is trained on it.
+  https://github.com/hexgrad/misaki
+
+The binary contains the Blood runtime, Copyright (c) 2026 Anomaly, MIT License.
+https://github.com/anomalyco/blood
+
+MIT License, for the two parts named above:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

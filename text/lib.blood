@@ -1,0 +1,56 @@
+namespace kokoro_text
+
+const BOUNDARY_TOKEN: u32 = 0
+
+pub struct Utterance {
+    pub tokens: Vec<u32>
+    pub style_row: u64
+}
+
+priv fn sentence_sounds(lexicon: [u8], sentence: [u8]) -> Vec<u8> fails { BadLexicon } {
+    let tokens = tokens_of(sentence)
+    let spoken: Vec<Vec<u8>> = []
+    let ahead = Ahead {}
+    for back in 0..tokens.len() {
+        let i = tokens.len() - 1 - back
+        let sound: Vec<u8> = []
+        if tokens[i].is_mark {
+            sound = tokens[i].text.clone()
+        } else {
+            sound = word_sound(lexicon, tokens[i].text, guessed_tag(tokens, i, ahead), ahead)?
+            if tokens[i].is_unstressed {
+                sound = stressed(move sound, .Remove)
+            }
+        }
+        ahead = looking_past(ahead, sound, tokens[i].text)
+        spoken.push(sound)
+    }
+    let out: Vec<u8> = []
+    for i in 0..tokens.len() {
+        out.push_bytes(spoken[tokens.len() - 1 - i])
+        if tokens[i].is_spaced && out.len() > 0 && out[out.len() - 1] != SPACE_ID {
+            out.push(SPACE_ID)
+        }
+    }
+    out
+}
+
+pub fn utterances(text: str, lexicon: [u8]) -> Vec<Utterance> fails { BadLexicon } {
+    check_lexicon(lexicon)?
+    let out: Vec<Utterance> = []
+    let clean = canonical(text)
+    for range in sentence_ranges(clean) {
+        let sound = sentence_sounds(lexicon, clean[range.from..range.to])?
+        for piece in split_sounds(sound, out.len() == 0) {
+            if is_spoken(sound[piece.from..piece.to]) {
+                let tokens: Vec<u32> = [BOUNDARY_TOKEN]
+                for id in sound[piece.from..piece.to] {
+                    tokens.push(id.to_u32())
+                }
+                tokens.push(BOUNDARY_TOKEN)
+                out.push(Utterance { tokens, style_row: piece.to - piece.from - 1 })
+            }
+        }
+    }
+    out
+}

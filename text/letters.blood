@@ -1,0 +1,87 @@
+namespace kokoro_text
+
+const NEAR_LETTERS: u64 = 4
+const LEAF: u8 = 128
+
+struct SpokenAfter {
+    sound: u8 = 0
+    vowels: u8 = 0
+    is_stressed: bool = false
+}
+
+priv fn letter_number(word: [u8], i: u64, feature: u64) -> u8 {
+    let is_before = feature < NEAR_LETTERS
+    let distance = if is_before { NEAR_LETTERS - feature } else { feature - NEAR_LETTERS + 1 }
+    if is_before {
+        if distance > i { 0 } else { word[i - distance] - 96 }
+    } else if i + distance >= word.len() {
+        0
+    } else {
+        word[i + distance] - 96
+    }
+}
+
+priv fn letter_kind(letter: u8) -> u8 {
+    if letter == 0 {
+        0
+    } else if listed("a e i o u y", [letter + 96]) {
+        1
+    } else {
+        2
+    }
+}
+
+priv fn feature_of(word: [u8], i: u64, feature: u64, after: SpokenAfter) -> u8 {
+    if feature < 8 {
+        letter_number(word, i, feature)
+    } else if feature < 16 {
+        letter_kind(letter_number(word, i, feature - 8))
+    } else if feature == 16 {
+        after.sound
+    } else if feature == 17 {
+        after.vowels
+    } else if after.is_stressed {
+        1
+    } else {
+        0
+    }
+}
+
+priv fn sound_choice(word: [u8], i: u64, after: SpokenAfter) -> u64 {
+    let at = LETTER_ROOTS[(word[i] - 'a').to_u64()].to_u64()
+    while LETTER_TREES[at] < LEAF {
+        let feature = LETTER_TREES[at].to_u64()
+        let skip = LETTER_TREES[at + 2].to_u64() + 256 * LETTER_TREES[at + 3].to_u64()
+        let matches = feature_of(word, i, feature, after) == LETTER_TREES[at + 1]
+        at += if matches { 4 } else { 4 + skip }
+    }
+    (LETTER_TREES[at] - LEAF).to_u64()
+}
+
+priv fn sound_from_letters(word: [u8]) -> Vec<u8> {
+    let reversed: Vec<u8> = []
+    let after = SpokenAfter {}
+    for back in 0..word.len() {
+        let i = word.len() - 1 - back
+        let choice = sound_choice(word, i, after)
+        let at = LETTER_SOUND_STARTS[(word[i] - 'a').to_u64()].to_u64()
+        for _ in 0..choice {
+            at += 1 + LETTER_SOUNDS[at].to_u64()
+        }
+        let count = LETTER_SOUNDS[at].to_u64()
+        for k in 0..count {
+            let id = LETTER_SOUNDS[at + count - k]
+            reversed.push(id)
+            if id == PRIMARY_STRESS {
+                after.is_stressed = true
+            } else if id != SECONDARY_STRESS {
+                after.sound = id
+            }
+        }
+        if std.slice.any(LETTER_SOUNDS[at + 1..at + 1 + count], { id => id == SYLLABIC_SCHWA || VOWELS[id.to_u64()] }) {
+            after.vowels = std.num.min(after.vowels + 1, 4)
+        }
+    }
+    reversed.reverse()
+    if reversed.contains(PRIMARY_STRESS) { reversed } else { stressed(move reversed, .Shout) }
+}

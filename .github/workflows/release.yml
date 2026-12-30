@@ -1,0 +1,88 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  ci-passed:
+    name: CI passed on this commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Wait for ci-pass on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/require_ci_pass.sh
+
+  build:
+    name: build
+    needs: [ci-passed]
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.26
+        uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d
+
+      - name: Build, and check the tag, the size and the network access
+        run: |
+          mkdir -p build
+          blood build kokoro.main -o build/kokoro.blood
+          test "$(build/kokoro.blood --version)" = "kokoro.blood ${GITHUB_REF_NAME#v}"
+          test "$(stat -f %z build/kokoro.blood)" -lt 1000000
+          tools/check_no_network.sh --without-speaking build/kokoro.blood
+
+      - name: Package with checksums and notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir dist
+          cp LICENSE NOTICE build
+          tar -czf "dist/kokoro.blood-$version-macos-arm64.tar.gz" -C build kokoro.blood LICENSE NOTICE
+          (cd dist && shasum -a 256 *.tar.gz >SHA256SUMS.txt)
+          cat tools/weights.sha256 >>dist/SHA256SUMS.txt
+          tools/release_notes.sh "$version" >notes.md
+
+      - name: Keep the package (actions/upload-artifact v4)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release
+          path: |
+            dist
+            notes.md
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Get the package (actions/download-artifact v4)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release
+
+      - name: Draft the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "kokoro.blood ${GITHUB_REF_NAME#v}" --notes-file notes.md

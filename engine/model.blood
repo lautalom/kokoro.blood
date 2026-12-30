@@ -1,0 +1,662 @@
+namespace kokoro_engine
+
+const TOKEN_ALIGN: u64 = 16
+const GUARD_ROWS: u64 = 2
+const WIDE: u64 = 4
+const NARROW: u64 = 2
+const BLOCK: u64 = 32
+const WIDE_TILE: u64 = 64
+const FRAME_ALIGN_FOR_ONE_SPAN_PER_TILE: u64 = 8
+const BERT_LAYERS: u64 = 12
+const BERT_HIDDEN: u64 = 768
+const BERT_EPSILON: f32 = 1e-12
+const HIDDEN: u64 = 512
+const LSTM_GATES: u64 = 2048
+const LSTM_THREADS: u64 = 256
+const LSTM_SCRATCH_BYTES: u64 = 1024
+const STATS_THREADS: u64 = 512
+const STATS_SCRATCH_BYTES: u64 = 16384
+const STATS_COLUMNS: u64 = 128
+const ATTENTION_ROWS: u64 = 16
+const ATTENTION_HEADS: u64 = 12
+const ATTENTION_SCRATCH_BYTES: u64 = 32768
+const LAYER_NORM_EPSILON: f32 = 1e-5
+const PROSODY_LEAK: f32 = 0.2
+const GENERATOR_LEAK: f32 = 0.1
+const LAST_LEAK: f32 = 0.01
+const HALF_POWER: f32 = 0.70710678
+pub const LOGITS_WIDTH: u64 = 64
+const ASR_WIDTH: u64 = 64
+const ENCODE_WIDTH: u64 = 544
+const DECODE_WIDTH: u64 = 1120
+const DECODER_WIDTH: u64 = 1024
+const SPECTRUM_WIDTH: u64 = 22
+pub const SAMPLES_PER_FRAME: u64 = 600
+const SAMPLES_PER_ROW: u64 = 5
+
+const HAS_BIAS: u32 = 1
+const HAS_RESIDUAL: u32 = 2
+const HAS_GELU: u32 = 4
+const HAS_MASK: u32 = 8
+const HAS_GATHER: u32 = 16
+const HAS_STYLE: u32 = 32
+const HAS_LEAK: u32 = 128
+const HAS_MOMENTS: u32 = 256
+
+
+pub struct Layout {
+    pub starts: Vec<u64>
+    pub lens: Vec<u64>
+    pub rows: u64
+    priv spans: Slot
+    priv owner: Slot
+}
+
+pub struct Kept {
+    pub logits: Slot
+    pub text: Slot
+    pub shared_input: Slot
+    pub bytes: u64
+}
+
+@derive(Copy)
+priv struct Table {
+    slot: Slot
+    width: u64
+    scale: u64
+    extra: u64 = 0
+    item: u64
+    moments: Option<Slot> = .None
+}
+
+priv struct Style {
+    slot: Slot
+    width: u64
+    column: u64
+}
+
+@derive(Copy)
+priv struct Taps {
+    moments: Option<Slot> = .None
+    first: i32 = 0
+    dilation: i32 = 1
+    in_shift: i32 = 0
+    out_shift: i32 = 0
+    flags: u32 = 0
+    residual: Option<Slot> = .None
+    residual_repeat: u32 = 1
+    gain: f32 = 1.0
+    rows: u64
+    scale: u64 = 1
+    extra: u64 = 0
+}
+
+priv struct Graph {
+    plan: Plan
+    layout: Layout
+}
+
+
+pub fn lay_out(mut p: Plan, lens: Vec<u64>, align: u64) -> Layout {
+    let starts: Vec<u64> = []
+    let spans: Vec<u32> = []
+    let owner: Vec<u32> = []
+    for i in 0..lens.len() {
+        let start = round_up(owner.len() + GUARD_ROWS, align)
+        while owner.len() < start {
+            owner.push(if i == 0 { 0 } else { i.to_u32() - 1 })
+        }
+        starts.push(start)
+        spans.push(start.to_u32())
+        spans.push(lens[i].to_u32())
+        for _ in 0..lens[i] {
+            owner.push(i.to_u32())
+        }
+    }
+    let rows = round_up(owner.len() + GUARD_ROWS, align)
+    let padded = round_up(rows, BLOCK) + BLOCK
+    while owner.len() < padded {
+        owner.push(lens.len().to_u32() - 1)
+    }
+    Layout { starts, lens: lens.clone(), rows, spans: p.upload(move spans), owner: p.upload(move owner) }
+}
+
+priv fn entry(entries: Map<str, kokoro_engine.weights.Entry>, name: str) -> kokoro_engine.weights.Entry fails { Error } {
+    entries.lookup(name) ?? fail .Weights("the entry $name is missing")
+}
+
+priv fn weight(entries: Map<str, kokoro_engine.weights.Entry>, name: str) -> Slot fails { Error } {
+    Slot.of_weights(entry(entries, name)?.offset)
+}
+
+priv fn nothing() -> Slot {
+    Slot.of_weights(0)
+}
+
+priv fn bits(x: i32) -> u32 {
+    x.to_u32()
+}
+
+priv fn kernel_for(wide_kernel: u32, item: u64) -> u32 {
+    if item == WIDE { wide_kernel } else { wide_kernel + 1 }
+}
+
+priv fn matmul_for(item: u64, out_width: u64) -> u32 {
+    let narrow_offset: u32 = if item == WIDE { 0 } else { 2 }
+    let tile_offset: u32 = if out_width % WIDE_TILE == 0 { 1 } else { 0 }
+    MATMUL + narrow_offset + tile_offset
+}
+
+priv fn Graph.table(mut g: Graph, width: u64, scale: u64, extra: u64, item: u64) -> Table {
+    Table { slot: g.plan.table(g.layout.rows * scale, width * item), width, scale, extra, item }
+}
+
+priv fn Graph.drop(mut g: Graph, t: Table) {
+    g.plan.release(t.slot)
+    if t.moments is .Some(m) { g.plan.release(m) }
+}
+
+priv fn Graph.split(mut g: Graph, input: Slot, width: u64, rows: u64) -> Slot {
+    let out = g.plan.table(rows, 2 * width * NARROW)
+    let slots: [Slot; 2] = [input, out]
+    let args: [u32; 1] = [(width / 4).to_u32()]
+    g.plan.run(SPLIT, slots, args, .{ size: (width / 4, rows), group: (BLOCK, 8), counts_threads: true })
+    out
+}
+
+priv fn Graph.matmul_into(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, input: Slot, out: Slot, item: u64, t: Taps) fails { Error } {
+    let w = entry(entries, "$name.w")?
+    let bias = if t.flags & HAS_BIAS != 0 { weight(entries, "$name.b")? } else { nothing() }
+    let flags = t.flags | (if t.residual.is_some() { HAS_RESIDUAL } else { 0 }) | (if t.moments.is_some() { HAS_MOMENTS } else { 0 })
+    let args: [u32; 12] = [
+        w.dims[0], w.dims[1], w.dims[2], bits(t.first), bits(t.dilation), bits(t.in_shift), bits(t.out_shift),
+        flags, t.scale.to_u32(), t.extra.to_u32(), t.residual_repeat, t.gain.to_bits(),
+    ]
+    let halves = if item == WIDE { g.split(input, w.dims[1].to_u64(), t.rows) } else { input }
+    let slots: [Slot; 8] = [halves, Slot.of_weights(w.offset), bias, t.residual ?? nothing(), g.layout.spans, g.layout.owner, out, t.moments ?? nothing()]
+    let out_width = w.dims[2].to_u64()
+    let tile_width = if out_width % WIDE_TILE == 0 { WIDE_TILE } else { BLOCK }
+    g.plan.run(matmul_for(item, out_width), slots, args, .{
+        size: (out_width / tile_width, round_up(t.rows, BLOCK) / BLOCK)
+        group: (BLOCK, 1)
+        outputs: 2
+    })
+    if item == WIDE { g.plan.release(halves) }
+}
+
+priv fn Graph.linear(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, x: Table, t: Taps) -> Table fails { Error } {
+    let width = entry(entries, "$name.w")?.dims[2].to_u64()
+    let scale = t.scale
+    let out = g.table(width, scale, t.extra, x.item)
+    g.matmul_into(entries, name, x.slot, out.slot, x.item, Taps { flags: t.flags | HAS_MASK, ..t })?
+    out
+}
+
+priv fn Graph.at(g: Graph, x: Table) -> Taps {
+    Taps { rows: g.layout.rows * x.scale + x.extra, scale: x.scale, extra: x.extra, flags: HAS_BIAS }
+}
+
+priv fn Graph.styles(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, input: Slot) -> Style fails { Error } {
+    let width = entry(entries, "$name.w")?.dims[2].to_u64()
+    let count = g.layout.lens.len()
+    let slot = g.plan.table(count, width * WIDE)
+    g.matmul_into(entries, name, input, slot, WIDE, Taps { rows: count, flags: HAS_BIAS })?
+    Style { slot, width, column: 0 }
+}
+
+priv fn Style.take(mut s: Style, columns: u64) -> Slot {
+    let at = s.slot.skip_bytes(s.column * WIDE)
+    s.column += columns
+    at
+}
+
+priv fn Graph.embed(mut g: Graph, tokens: Slot, table: Slot, positions: Option<Slot>, width: u64) -> Table {
+    let out = g.table(width, 1, 0, WIDE)
+    let flags: u32 = if positions.is_some() { HAS_BIAS } else { 0 }
+    let slots: [Slot; 6] = [tokens, table, positions ?? nothing(), g.layout.spans, g.layout.owner, out.slot]
+    let args: [u32; 2] = [width.to_u32(), flags]
+    g.plan.run(EMBED, slots, args, .{ size: (width, g.layout.rows), group: (BLOCK, 8), counts_threads: true })
+    out
+}
+
+@derive(Copy)
+priv struct Norm {
+    residual: Option<Slot> = .None
+    gamma: Slot
+    beta: Slot
+    style: Option<Slot> = .None
+    style_width: u64 = 0
+    epsilon: f32
+    leak: f32 = 1.0
+}
+
+priv fn Graph.layer_norm(mut g: Graph, x: Table, n: Norm) -> Table {
+    let out = g.table(x.width, 1, 0, WIDE)
+    let flags = (if n.residual.is_some() { HAS_RESIDUAL } else { 0 }) | (if n.style.is_some() { HAS_STYLE } else { 0 }) | (if n.leak != 1.0 { HAS_LEAK } else { 0 })
+    let slots: [Slot; 8] = [x.slot, n.residual ?? nothing(), n.gamma, n.beta, n.style ?? nothing(), g.layout.spans, g.layout.owner, out.slot]
+    let args: [u32; 7] = [x.width.to_u32(), flags, n.epsilon.to_bits(), n.leak.to_bits(), n.style_width.to_u32(), 1, 0]
+    g.plan.run(LAYER_NORM, slots, args, .{ size: (g.layout.rows, 1), group: (BLOCK, 1) })
+    out
+}
+
+priv fn Graph.attention(mut g: Graph, qkv: Table) -> Table {
+    let out = g.table(BERT_HIDDEN, 1, 0, WIDE)
+    let slots: [Slot; 4] = [qkv.slot, g.layout.spans, g.layout.owner, out.slot]
+    let args: [u32; 0] = []
+    g.plan.run(ATTENTION, slots, args, .{
+        size: (ATTENTION_HEADS, g.layout.rows / ATTENTION_ROWS)
+        group: (BLOCK, 1)
+        scratch_bytes: ATTENTION_SCRATCH_BYTES
+    })
+    out
+}
+
+priv fn Graph.recur(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, input: Slot, style: Option<Slot>, style_width: u64, gather: Option<Slot>, out: Slot) fails { Error } {
+    let flags = (if style.is_some() { HAS_STYLE } else { 0 }) | (if gather.is_some() { HAS_GATHER } else { 0 })
+    let slots: [Slot; 6] = [input, style ?? nothing(), weight(entries, "$name.rec")?, gather ?? nothing(), g.layout.spans, out]
+    let args: [u32; 2] = [flags, style_width.to_u32()]
+    g.plan.run(LSTM, slots, args, .{
+        size: (2, g.layout.lens.len())
+        group: (LSTM_THREADS, 1)
+        scratch_bytes: LSTM_SCRATCH_BYTES
+    })
+}
+
+priv fn Graph.bert(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, tokens: Slot) -> Table fails { Error } {
+    let embedded = g.embed(tokens, weight(entries, "bert.word")?, .Some(weight(entries, "bert.position")?), 128)
+    let norm = Norm { gamma: weight(entries, "bert.embnorm.g")?, beta: weight(entries, "bert.embnorm.b")?, epsilon: BERT_EPSILON }
+    let normed = g.layer_norm(embedded, norm)
+    g.drop(embedded)
+    let h = g.linear(entries, "bert.map", normed, g.at(normed))?
+    g.drop(normed)
+    let attn_norm = Norm { gamma: weight(entries, "bert.attn_norm.g")?, beta: weight(entries, "bert.attn_norm.b")?, epsilon: BERT_EPSILON }
+    let ffn_norm = Norm { gamma: weight(entries, "bert.ffn_norm.g")?, beta: weight(entries, "bert.ffn_norm.b")?, epsilon: BERT_EPSILON }
+    for _ in 0..BERT_LAYERS {
+        let qkv = g.linear(entries, "bert.qkv", h, g.at(h))?
+        let mixed = g.attention(qkv)
+        g.drop(qkv)
+        let attended = g.linear(entries, "bert.attn_out", mixed, g.at(mixed))?
+        g.drop(mixed)
+        let middle = g.layer_norm(attended, Norm { residual: .Some(h.slot), ..attn_norm })
+        g.drop(attended)
+        g.drop(h)
+        let taps = g.at(middle)
+        let wide = g.linear(entries, "bert.ffn", middle, Taps { flags: taps.flags | HAS_GELU, ..taps })?
+        let narrow = g.linear(entries, "bert.ffn_out", wide, g.at(wide))?
+        g.drop(wide)
+        h = g.layer_norm(narrow, Norm { residual: .Some(middle.slot), ..ffn_norm })
+        g.drop(narrow)
+        g.drop(middle)
+    }
+    let out = g.linear(entries, "bert_out", h, g.at(h))?
+    g.drop(h)
+    out
+}
+
+priv fn Graph.text_encoder(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, tokens: Slot, out: Slot) fails { Error } {
+    let x = g.embed(tokens, weight(entries, "text.embed")?, .None, HIDDEN)
+    for i in 0..3 {
+        let convolved = g.linear(entries, "text.conv$i", x, Taps { first: 2, ..g.at(x) })?
+        g.drop(x)
+        let norm = Norm {
+            gamma: weight(entries, "text.norm$i.g")?
+            beta: weight(entries, "text.norm$i.b")?
+            epsilon: LAYER_NORM_EPSILON
+            leak: PROSODY_LEAK
+        }
+        x = g.layer_norm(convolved, norm)
+        g.drop(convolved)
+    }
+    let gates = g.linear(entries, "text.lstm.in", x, g.at(x))?
+    g.drop(x)
+    g.recur(entries, "text.lstm", gates.slot, .None, 0, .None, out)?
+    g.drop(gates)
+}
+
+priv fn style_words(file: [u8], voice: kokoro_engine.weights.Entry, rows: Vec<u64>, first_column: u64) -> Vec<u32> {
+    let width: u64 = 128
+    let words: Vec<u32> = []
+    for row in rows {
+        for c in 0..width {
+            let at = voice.offset + (row * 2 * width + first_column + c) * 2
+            words.push(std.f16.from_bits(std.bytes.load_u16_le(file, at)).to_f32().to_bits())
+        }
+    }
+    let padded = round_up(rows.len(), BLOCK) * width
+    while words.len() < padded {
+        words.push(0)
+    }
+    words
+}
+
+pub fn plan_durations(
+    entries: Map<str, kokoro_engine.weights.Entry>,
+    file: [u8],
+    voice: kokoro_engine.weights.Entry,
+    batch: [Utterance],
+) -> (Plan, Layout, Kept) fails { Error } {
+    let p = Plan.above(0)
+    let lens = [u.tokens.len() for u in batch]
+    let rows_needed = lay_out(mut p, lens, TOKEN_ALIGN).rows
+    p = Plan.above(0)
+    let logits = p.table(rows_needed, LOGITS_WIDTH * WIDE)
+    let text = p.table(rows_needed, HIDDEN * WIDE)
+    let shared_input = p.table(rows_needed, LSTM_GATES * WIDE)
+    let kept = Kept { logits, text, shared_input, bytes: p.top }
+    let layout = lay_out(mut p, lens, TOKEN_ALIGN)
+    let words: Vec<u32> = Vec.filled(layout.rows, 0)
+    for i in 0..batch.len() {
+        for j in 0..lens[i] {
+            words[layout.starts[i] + j] = batch[i].tokens[j]
+        }
+    }
+    let tokens = p.upload(move words)
+    let style_input = p.upload(style_words(file, voice, [u.style_row for u in batch], 128))
+    let g = Graph { plan: move p, layout: move layout }
+    let style = g.styles(entries, "style.prosody", style_input)?
+    g.text_encoder(entries, tokens, kept.text)?
+    let x = g.bert(entries, tokens)?
+    for i in 0..3 {
+        let gates = g.linear(entries, "dur.lstm$i.in", x, Taps { flags: 0, ..g.at(x) })?
+        g.drop(x)
+        let recurred = g.table(HIDDEN, 1, 0, WIDE)
+        g.recur(entries, "dur.lstm$i", gates.slot, .Some(style.take(LSTM_GATES)), style.width, .None, recurred.slot)?
+        g.drop(gates)
+        let norm = Norm { gamma: nothing(), beta: nothing(), style: .Some(style.take(2 * HIDDEN)), style_width: style.width, epsilon: LAYER_NORM_EPSILON }
+        x = g.layer_norm(recurred, norm)
+        g.drop(recurred)
+    }
+    let gates = g.linear(entries, "dur.lstm3.in", x, Taps { flags: 0, ..g.at(x) })?
+    let recurred = g.table(HIDDEN, 1, 0, WIDE)
+    g.recur(entries, "dur.lstm3", gates.slot, .Some(style.take(LSTM_GATES)), style.width, .None, recurred.slot)?
+    g.matmul_into(entries, "dur.proj", recurred.slot, kept.logits, WIDE, Taps { flags: HAS_BIAS | HAS_MASK, ..g.at(recurred) })?
+    g.matmul_into(entries, "pros.lstm.in", x.slot, kept.shared_input, WIDE, Taps { flags: HAS_MASK, ..g.at(x) })?
+    let Graph { plan, layout } = move g
+    (move plan, move layout, kept)
+}
+
+priv fn Graph.moments_table(mut g: Graph, width: u64) -> Slot {
+    g.plan.table(g.layout.lens.len(), 2 * width * WIDE)
+}
+
+priv fn Graph.summarize(mut g: Graph, kernel: u32, from: Slot, x: Table) -> Slot {
+    let out = g.moments_table(x.width)
+    let slots: [Slot; 3] = [from, g.layout.spans, out]
+    let args: [u32; 3] = [x.width.to_u32(), x.scale.to_u32(), x.extra.to_u32()]
+    g.plan.run(kernel, slots, args, .{
+        size: (round_up(x.width, STATS_COLUMNS) / STATS_COLUMNS, g.layout.lens.len())
+        group: (STATS_THREADS, 1)
+        scratch_bytes: STATS_SCRATCH_BYTES
+    })
+    out
+}
+
+priv fn Graph.measured(mut g: Graph, x: Table) -> Table {
+    Table { moments: .Some(g.summarize(kernel_for(MEASURE, x.item), x.slot, x)), ..x }
+}
+
+priv fn Graph.linear_measured(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, x: Table, t: Taps) -> Table fails { Error } {
+    let tiles = g.plan.table(g.layout.rows * t.scale / BLOCK + 1, 2 * x.width * WIDE)
+    let y = g.linear(entries, name, x, Taps { moments: .Some(tiles), ..t })?
+    let merged = g.summarize(MERGE_MOMENTS, tiles, y)
+    g.plan.release(tiles)
+    Table { moments: .Some(merged), ..y }
+}
+
+priv fn Graph.adain(mut g: Graph, x: Table, mut style: Style, alpha: Option<Slot>) -> Table {
+    let mine = x.moments.is_none()
+    let measured = if mine { g.measured(x) } else { x }
+    let moments = measured.moments ?? nothing()
+    let out = g.table(x.width, x.scale, x.extra, x.item)
+    let slots: [Slot; 7] = [x.slot, moments, style.take(2 * x.width), alpha ?? nothing(), g.layout.spans, g.layout.owner, out.slot]
+    let flags = if alpha.is_some() { 0 } else { HAS_LEAK }
+    let args: [u32; 6] = [x.width.to_u32(), flags, x.scale.to_u32(), x.extra.to_u32(), PROSODY_LEAK.to_bits(), style.width.to_u32()]
+    g.plan.run(kernel_for(ACTIVATE, x.item), slots, args, .{
+        size: (x.width / 4, g.layout.rows * x.scale + x.extra)
+        group: (BLOCK, 8)
+        counts_threads: true
+    })
+    if mine { g.plan.release(moments) }
+    out
+}
+
+priv fn Graph.adain_block(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, x: Table, mut style: Style, doubles: bool) -> Table fails { Error } {
+    let y = g.adain(x, mut style, .None)
+    if doubles {
+        let up = g.table(x.width, 2 * x.scale, 0, x.item)
+        let slots: [Slot; 6] = [y.slot, weight(entries, "$name.pool.w")?, weight(entries, "$name.pool.b")?, g.layout.spans, g.layout.owner, up.slot]
+        let args: [u32; 3] = [x.width.to_u32(), up.scale.to_u32(), 0]
+        g.plan.run(kernel_for(DEPTHWISE, x.item), slots, args, .{
+            size: (x.width, g.layout.rows * up.scale)
+            group: (BLOCK, 8)
+            counts_threads: true
+        })
+        g.drop(y)
+        y = up
+    }
+    let first = g.linear(entries, "$name.conv1", y, Taps { first: 1, ..g.at(y) })?
+    g.drop(y)
+    let z = g.adain(first, mut style, .None)
+    g.drop(first)
+    let has_skip = entries.contains("$name.skip.w")
+    let skip = if has_skip { g.linear(entries, "$name.skip", x, Taps { flags: 0, ..g.at(x) })? } else { x }
+    let out = g.linear(entries, "$name.conv2", z, Taps {
+        first: 1
+        residual: .Some(skip.slot)
+        residual_repeat: if doubles { 2 } else { 1 }
+        gain: HALF_POWER
+        ..g.at(z)
+    })?
+    g.drop(z)
+    if has_skip { g.drop(skip) }
+    out
+}
+
+priv fn Graph.place(mut g: Graph, x: Table, copied: u64, filled: u64, gather: Option<Slot>, out: Table, column: u64) {
+    let slots: [Slot; 5] = [x.slot, gather ?? nothing(), g.layout.spans, g.layout.owner, out.slot]
+    let flags = if gather.is_some() { HAS_GATHER } else { 0 }
+    let args: [u32; 5] = [x.width.to_u32(), out.width.to_u32(), column.to_u32(), copied.to_u32(), flags]
+    g.plan.run(kernel_for(PLACE, x.item), slots, args, .{
+        size: (filled, g.layout.rows)
+        group: (BLOCK, 8)
+        counts_threads: true
+    })
+}
+
+priv fn Graph.curve(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, recurred: Table, mut style: Style) -> (Slot, Table) fails { Error } {
+    let a = g.adain_block(entries, "$name.0", recurred, mut style, false)?
+    let b = g.adain_block(entries, "$name.1", a, mut style, true)?
+    g.drop(a)
+    let c = g.adain_block(entries, "$name.2", b, mut style, false)?
+    g.drop(b)
+    let values = g.plan.table(g.layout.rows * 2, WIDE)
+    let slots: [Slot; 6] = [c.slot, weight(entries, "$name.proj.w")?, weight(entries, "$name.proj.b")?, g.layout.spans, g.layout.owner, values]
+    let args: [u32; 0] = []
+    g.plan.run(CURVE, slots, args, .{ size: (g.layout.rows * 2, 1), group: (BLOCK, 1) })
+    g.drop(c)
+    let down = g.table(1, 1, 0, NARROW)
+    let halved: [Slot; 6] = [values, weight(entries, "$name.down.w")?, weight(entries, "$name.down.b")?, g.layout.spans, g.layout.owner, down.slot]
+    g.plan.run(HALVE_RATE, halved, args, .{ size: (g.layout.rows, 1), group: (BLOCK, 1), counts_threads: true })
+    (values, down)
+}
+
+priv fn Graph.snake_block(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, name: str, input: Table, mut style: Style) -> Table fails { Error } {
+    let x = input
+    for i in 0..3 {
+        let half_kernel = ((entry(entries, "$name.$i.conv1.w")?.dims[0] - 1) / 2).to_i32()
+        let y = g.adain(x, mut style, .Some(weight(entries, "$name.$i.alpha1")?))
+        let spread = g.linear_measured(entries, "$name.$i.conv1", y, Taps { first: half_kernel, dilation: 2 * i.to_i32() + 1, ..g.at(y) })?
+        g.drop(y)
+        let z = g.adain(spread, mut style, .Some(weight(entries, "$name.$i.alpha2")?))
+        g.drop(spread)
+        let taps = Taps { first: half_kernel, residual: .Some(x.slot), ..g.at(z) }
+        let next = if i < 2 { g.linear_measured(entries, "$name.$i.conv2", z, taps)? } else { g.linear(entries, "$name.$i.conv2", z, taps)? }
+        g.drop(z)
+        if i > 0 { g.drop(x) }
+        x = next
+    }
+    x
+}
+
+priv fn Graph.three_kernels(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, first: u64, input: Table, mut style: Style, leak: f32) -> Table fails { Error } {
+    let shared = g.summarize(MEASURE + 1, input.slot, input)
+    let x = Table { moments: .Some(shared), ..input }
+    let a = g.snake_block(entries, "gen.res$first", x, mut style)?
+    let b = g.snake_block(entries, "gen.res${first + 1}", x, mut style)?
+    let c = g.snake_block(entries, "gen.res${first + 2}", x, mut style)?
+    let out = g.table(x.width, x.scale, x.extra, NARROW)
+    let slots: [Slot; 6] = [a.slot, b.slot, c.slot, g.layout.spans, g.layout.owner, out.slot]
+    let args: [u32; 4] = [x.width.to_u32(), x.scale.to_u32(), x.extra.to_u32(), leak.to_bits()]
+    g.plan.run(MEAN_OF_THREE, slots, args, .{
+        size: (x.width / 4, g.layout.rows * x.scale + x.extra)
+        group: (BLOCK, 8)
+        counts_threads: true
+    })
+    g.drop(a)
+    g.drop(b)
+    g.drop(c)
+    g.plan.release(shared)
+    out
+}
+
+priv fn Graph.source_spectrum(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, f0: Slot) -> Table fails { Error } {
+    let turns = g.plan.table(g.layout.rows * 2, WIDE)
+    let counted: [Slot; 3] = [f0, g.layout.spans, turns]
+    let args: [u32; 0] = []
+    g.plan.run(PHASE_TURNS, counted, args, .{ size: (g.layout.lens.len(), 1), group: (1, 1), counts_threads: true })
+    let samples = g.plan.table(g.layout.rows * SAMPLES_PER_FRAME, WIDE)
+    let voiced: [Slot; 7] = [f0, turns, weight(entries, "gen.source.w")?, weight(entries, "gen.source.b")?, g.layout.spans, g.layout.owner, samples]
+    g.plan.run(HARMONIC_SOURCE, voiced, args, .{ size: (g.layout.rows * SAMPLES_PER_FRAME, 1), group: (256, 1), counts_threads: true })
+    g.plan.release(turns)
+    let out = g.table(SPECTRUM_WIDTH, 120, 1, NARROW)
+    let slots: [Slot; 4] = [samples, g.layout.spans, g.layout.owner, out.slot]
+    g.plan.run(SPECTRUM, slots, args, .{ size: (g.layout.rows * 120 + 1, 1), group: (256, 1), counts_threads: true })
+    g.plan.release(samples)
+    out
+}
+
+priv fn Graph.generator(mut g: Graph, entries: Map<str, kokoro_engine.weights.Entry>, x: Table, f0: Slot, mut style: Style) -> Slot fails { Error } {
+    let spectrum = g.source_spectrum(entries, f0)?
+    let args: [u32; 0] = []
+    let softened = g.table(x.width, x.scale, 0, NARROW)
+    let leaked: [Slot; 2] = [x.slot, softened.slot]
+    let soften_args: [u32; 4] = [x.width.to_u32(), 1, 0, GENERATOR_LEAK.to_bits()]
+    g.plan.run(LEAKY, leaked, soften_args, .{ size: (x.width / 4, g.layout.rows * x.scale), group: (BLOCK, 8), counts_threads: true })
+
+    let coarse_in = g.linear(entries, "gen.noise0", spectrum, Taps { in_shift: -3 * SPECTRUM_WIDTH.to_i32(), rows: g.layout.rows * 20, scale: 20, flags: HAS_BIAS })?
+    let coarse_noise = g.snake_block(entries, "gen.noise_res0", coarse_in, mut style)?
+    g.drop(coarse_in)
+    let coarse_rows = round_up(g.layout.rows * 2, BLOCK) * 10
+    let coarse = Table { slot: g.plan.table(coarse_rows, 256 * NARROW), width: 256, scale: 20, extra: 0, item: NARROW }
+    g.matmul_into(entries, "gen.up0", softened.slot, coarse.slot, NARROW, Taps {
+        first: 1
+        out_shift: -5 * 256
+        rows: g.layout.rows * 2
+        flags: HAS_BIAS
+        residual: .Some(coarse_noise.slot)
+    })?
+    g.drop(softened)
+    g.drop(coarse_noise)
+    let mixed = g.three_kernels(entries, 0, coarse, mut style, GENERATOR_LEAK)?
+    g.drop(coarse)
+
+    let fine_in = g.linear(entries, "gen.noise1", spectrum, Taps { rows: g.layout.rows * 120 + 1, scale: 120, extra: 1, flags: HAS_BIAS })?
+    g.drop(spectrum)
+    let fine_noise = g.snake_block(entries, "gen.noise_res1", fine_in, mut style)?
+    g.drop(fine_in)
+    let raised = g.table(128, 120, 1, NARROW)
+    g.matmul_into(entries, "gen.up1", mixed.slot, raised.slot, NARROW, Taps { first: 1, out_shift: -3 * 128, rows: g.layout.rows * 20, flags: HAS_BIAS })?
+    g.drop(mixed)
+    let fine = g.table(128, 120, 1, NARROW)
+    let joined: [Slot; 5] = [raised.slot, fine_noise.slot, g.layout.spans, g.layout.owner, fine.slot]
+    let join_args: [u32; 4] = [128, 120, 1, 0]
+    g.plan.run(REFLECT_JOIN, joined, join_args, .{ size: (BLOCK, g.layout.rows * 120 + 1), group: (BLOCK, 8), counts_threads: true })
+    g.drop(raised)
+    g.drop(fine_noise)
+    let last = g.three_kernels(entries, 3, fine, mut style, LAST_LEAK)?
+    g.drop(fine)
+    let post = g.linear(entries, "gen.post", last, Taps { first: 3, ..g.at(last) })?
+    g.drop(last)
+    let audio = g.plan.table(g.layout.rows * SAMPLES_PER_FRAME, WIDE)
+    let slots: [Slot; 4] = [post.slot, g.layout.spans, g.layout.owner, audio]
+    g.plan.run(INVERSE_SPECTRUM, slots, args, .{ size: (g.layout.rows * 120, 1), group: (256, 1), counts_threads: true })
+    g.drop(post)
+    audio
+}
+
+pub struct Spoken {
+    pub plan: Plan
+    pub layout: Layout
+    pub audio: Slot
+}
+
+pub fn plan_audio(
+    entries: Map<str, kokoro_engine.weights.Entry>,
+    file: [u8],
+    voice: kokoro_engine.weights.Entry,
+    kept: Kept,
+    first_token_rows: Vec<u64>,
+    style_rows: Vec<u64>,
+    durations: Vec<Vec<u32>>,
+) -> Spoken fails { Error } {
+    let p = Plan.above(kept.bytes)
+    let lens: Vec<u64> = []
+    for d in durations {
+        let total: u64 = 0
+        for n in d { total += n.to_u64() }
+        lens.push(total)
+    }
+    let layout = lay_out(mut p, lens, FRAME_ALIGN_FOR_ONE_SPAN_PER_TILE)
+    let gather_words: Vec<u32> = Vec.filled(layout.rows, 0)
+    for i in 0..lens.len() {
+        let row = layout.starts[i]
+        for j in 0..durations[i].len() {
+            for _ in 0..durations[i][j] {
+                gather_words[row] = (first_token_rows[i] + j).to_u32()
+                row += 1
+            }
+        }
+    }
+    let gather = p.upload(move gather_words)
+    let prosody_input = p.upload(style_words(file, voice, style_rows, 128))
+    let timbre_input = p.upload(style_words(file, voice, style_rows, 0))
+    let g = Graph { plan: move p, layout: move layout }
+    let prosody = g.styles(entries, "style.prosody", prosody_input)?
+    let _ = prosody.take(4 * LSTM_GATES + 3 * 2 * HIDDEN)
+    let timbre = g.styles(entries, "style.timbre", timbre_input)?
+    let recurred = g.table(HIDDEN, 1, 0, WIDE)
+    g.recur(entries, "pros.lstm", kept.shared_input, .Some(prosody.take(LSTM_GATES)), prosody.width, .Some(gather), recurred.slot)?
+    let (f0, f0_down) = g.curve(entries, "F0", recurred, mut prosody)?
+    let (energy, energy_down) = g.curve(entries, "N", recurred, mut prosody)?
+    g.drop(recurred)
+    g.plan.release(energy)
+    g.plan.release(prosody.slot)
+
+    let text = Table { slot: kept.text, width: HIDDEN, scale: 1, item: WIDE }
+    let aligned = g.table(HIDDEN, 1, 0, NARROW)
+    g.place(text, HIDDEN, HIDDEN, .Some(gather), aligned, 0)
+    let asr = g.linear(entries, "dec.asr", aligned, g.at(aligned))?
+    let encoder_in = g.table(ENCODE_WIDTH, 1, 0, NARROW)
+    g.place(aligned, HIDDEN, HIDDEN, .None, encoder_in, 0)
+    g.place(f0_down, 1, 1, .None, encoder_in, HIDDEN)
+    g.place(energy_down, 1, ENCODE_WIDTH - HIDDEN - 1, .None, encoder_in, HIDDEN + 1)
+    g.drop(aligned)
+    let x = g.adain_block(entries, "dec.0", encoder_in, mut timbre, false)?
+    g.drop(encoder_in)
+    for i in 1..5 {
+        let joined = g.table(DECODE_WIDTH, 1, 0, NARROW)
+        g.place(x, DECODER_WIDTH, DECODER_WIDTH, .None, joined, 0)
+        g.place(asr, ASR_WIDTH, ASR_WIDTH, .None, joined, DECODER_WIDTH)
+        g.place(f0_down, 1, 1, .None, joined, DECODER_WIDTH + ASR_WIDTH)
+        g.place(energy_down, 1, DECODE_WIDTH - DECODER_WIDTH - ASR_WIDTH - 1, .None, joined, DECODER_WIDTH + ASR_WIDTH + 1)
+        g.drop(x)
+        x = g.adain_block(entries, "dec.$i", joined, mut timbre, i == 4)?
+        g.drop(joined)
+    }
+    g.drop(asr)
+    g.drop(f0_down)
+    g.drop(energy_down)
+    let audio = g.generator(entries, x, f0, mut timbre)?
+    let Graph { plan, layout } = move g
+    Spoken { plan: move plan, layout: move layout, audio }
+}

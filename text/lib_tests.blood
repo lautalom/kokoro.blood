@@ -1,0 +1,74 @@
+namespace kokoro_text
+
+priv fn checked(text: str) -> Vec<Utterance> fails { BadLexicon } {
+    let spoken = utterances(text, small_lexicon())?
+    for utterance in spoken {
+        let n = utterance.tokens.len()
+        assert n >= 3 && n <= 512
+        assert utterance.tokens[0] == BOUNDARY_TOKEN && utterance.tokens[n - 1] == BOUNDARY_TOKEN
+        assert utterance.style_row == n - 3 && utterance.style_row <= 509
+        for i in 1..n - 1 {
+            assert IDS_IN_VOCAB[utterance.tokens[i].to_u64()]
+        }
+    }
+    spoken
+}
+
+test "nothing to say gives no utterances" {
+    for text in ["", " ", "\n\n\t ", "...", "?!", "🙂🙂", "—", "\"\"", "你好。", "'", "-", "$", "#", "."] {
+        assert checked(text)?.len() == 0
+    }
+}
+
+test "one utterance per sentence in order" {
+    let spoken = checked("The cat. An apple! This record?")?
+    assert spoken.len() == 3
+    assert spelled_sounds(spoken[1].tokens) == "ɐn ˈæpᵊl!"
+}
+
+test "a very long word is split within the limit" {
+    assert checked(std.text.repeat("abcdefgh", 300))?.len() > 3
+    assert checked(std.text.repeat("B", 600))?.len() > 1
+    assert checked(std.text.repeat("7", 400))?.len() > 1
+    assert checked(std.text.repeat("a-", 600))?.len() > 0
+    assert checked(std.text.repeat("'s", 600))?.len() > 0
+}
+
+test "a very long sentence is split within the limit" {
+    assert checked(std.text.repeat("the cat, an apple ", 500))?.len() > 10
+}
+
+test "the first utterance of a long sentence is its first clause" {
+    let spoken = checked(std.text.repeat("the cat, an apple ", 20))?
+    assert spelled_sounds(spoken[0].tokens) == "ðə kˈæt,"
+}
+
+test "odd text never traps, respects limits and is deterministic" (seed: u64, mut t: std.Tape) {
+    let pieces = [
+        " ", " ", " ", "cat", "Apple", "USA", "a", "s", "7", "42", "1999", "0", "$", "£", "%", ".", "..", ",", ":", ";", "-", "–", "—", "'", "’", "\"", "“", "”",
+        "(", ")", "[", "/", "@", "#", "&", "+", "://", "www.", "½", "°", "°C", "st", "th", "s", "'s", "pm", "p.m.", "Mr.", "e.g.", "km", "k", "M", "million", "1/2",
+        "é", "ß", "你好", "🙂", "\u{200d}", "\u{301}", "\n", "\n\n", "\t", "_", "*", "=", "iPhone", "ing", "ed", "3:45", "10:5", "1,234", "1.2.3", "|", "<", "~", "\\",
+    ]
+    for _ in 0..12 {
+        let text: str = ""
+        for _ in 0..t.pick(25) {
+            text.push(pieces[t.pick(pieces.len())])
+        }
+        let once = checked(text)?
+        let again = checked(text)?
+        assert once.len() == again.len()
+        for i in 0..once.len() {
+            assert once[i].tokens == again[i].tokens && once[i].style_row == again[i].style_row
+        }
+    }
+}
+
+test "any characters at all are accepted" (seed: u64, mut t: std.Tape) {
+    let text: str = ""
+    for _ in 0..200 {
+        let c = if t.pick(2) == 0 { t.pick(0x250).to_u32() } else { t.pick(0xD7FF).to_u32() }
+        text.push(std.text.from_scalar(c))
+    }
+    let _ = checked(text)?
+    assert canonical(text).len() > 0
+}

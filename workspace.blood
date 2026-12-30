@@ -1,0 +1,4 @@
+Workspace {
+    members: ["engine", "text", "text/dev", "app"]
+    toolchain: "0.0.26"
+}

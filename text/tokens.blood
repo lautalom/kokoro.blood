@@ -1,0 +1,653 @@
+namespace kokoro_text
+
+struct Token {
+    text: Vec<u8>
+    is_mark: bool
+    is_spaced: bool
+    is_unstressed: bool
+}
+
+const ELISIONS: str = "'cause 'em 'til 'tis 'twas 'twere 'twill 'bout 'round 'n 'n' 'cept 'neath 'fraid 'nother"
+const SCALE_WORDS: str = "hundred thousand million billion trillion"
+const INNER_MARKS: [u8; 13] = b"\"()[]{};!?\x01\x02\x03"
+const JUNK: [u8; 9] = b"*_~`|<>^\\"
+
+const UNITS: [(str, str, str); 42] = [
+    ("km", "kilometer", "kilometers"), ("m", "meter", "meters"), ("cm", "centimeter", "centimeters"), ("mm", "millimeter", "millimeters"),
+    ("mi", "mile", "miles"), ("ft", "foot", "feet"), ("yd", "yard", "yards"), ("sq", "square", "square"),
+    ("kg", "kilogram", "kilograms"), ("g", "gram", "grams"), ("mg", "milligram", "milligrams"), ("lb", "pound", "pounds"), ("lbs", "pound", "pounds"), ("oz", "ounce", "ounces"),
+    ("L", "liter", "liters"), ("l", "liter", "liters"), ("ml", "milliliter", "milliliters"), ("mL", "milliliter", "milliliters"),
+    ("mph", "mile per hour", "miles per hour"), ("km/h", "kilometer per hour", "kilometers per hour"), ("kph", "kilometer per hour", "kilometers per hour"), ("m/s", "meter per second", "meters per second"),
+    ("KB", "kilobyte", "kilobytes"), ("MB", "megabyte", "megabytes"), ("GB", "gigabyte", "gigabytes"), ("TB", "terabyte", "terabytes"),
+    ("Hz", "hertz", "hertz"), ("kHz", "kilohertz", "kilohertz"), ("MHz", "megahertz", "megahertz"), ("GHz", "gigahertz", "gigahertz"),
+    ("kW", "kilowatt", "kilowatts"), ("kWh", "kilowatt hour", "kilowatt hours"),
+    ("ms", "millisecond", "milliseconds"), ("sec", "second", "seconds"), ("min", "minute", "minutes"), ("mins", "minute", "minutes"), ("hr", "hour", "hours"), ("hrs", "hour", "hours"),
+    ("deg", "degree", "degrees"), ("degC", "degree Celsius", "degrees Celsius"), ("degF", "degree Fahrenheit", "degrees Fahrenheit"),
+    ("%", "percent", "percent"),
+]
+
+struct Currency {
+    sign: u8
+    one: str
+    many: str
+    cent: str
+    cents: str
+}
+
+const CURRENCIES: [Currency; 5] = [
+    Currency { sign: '$', one: "dollar", many: "dollars", cent: "cent", cents: "cents" },
+    Currency { sign: POUND, one: "pound", many: "pounds", cent: "penny", cents: "pence" },
+    Currency { sign: EURO, one: "euro", many: "euros", cent: "cent", cents: "cents" },
+    Currency { sign: YEN, one: "yen", many: "yen", cent: "sen", cents: "sen" },
+    Currency { sign: RUPEE, one: "rupee", many: "rupees", cent: "paisa", cents: "paise" },
+]
+
+struct Speech {
+    tokens: Vec<Token>
+    follows_number: bool
+    follows_one: bool
+    owed_unit: str
+    has_open_single_quote: bool
+}
+
+priv fn push_word(mut speech: Speech, text: [u8], is_unstressed: bool) {
+    if has_letter(text) {
+        speech.tokens.push(Token { text: text.to_vec(), is_mark: false, is_spaced: true, is_unstressed })
+    }
+}
+
+priv fn say(mut speech: Speech, words: str) {
+    for word in words.split(" ") {
+        push_word(mut speech, word, false)
+    }
+}
+
+priv fn set_spaced(mut speech: Speech, is_spaced: bool) {
+    let n = speech.tokens.len()
+    if n > 0 {
+        speech.tokens[n - 1].is_spaced = is_spaced
+    }
+}
+
+priv fn push_mark(mut speech: Speech, symbol: str) {
+    speech.tokens.push(Token { text: sounds(symbol), is_mark: true, is_spaced: false, is_unstressed: false })
+}
+
+priv fn mark_symbol(c: u8) -> str {
+    match c {
+        OPEN_QUOTE => "“"
+        CLOSE_QUOTE => "”"
+        LONG_DASH | RANGE_DASH | '-' => "—"
+        ELLIPSIS => "…"
+        '(' | '[' | '{' => "("
+        ')' | ']' | '}' => ")"
+        ';' => ";"
+        ':' => ":"
+        ',' => ","
+        '.' => "."
+        '!' => "!"
+        '?' => "?"
+        _ => ""
+    }
+}
+
+priv fn is_mark_byte(c: u8) -> bool { mark_symbol(c).len() > 0 }
+
+priv fn digits_end(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_digit(text[at]) {
+        at += 1
+    }
+    at
+}
+
+priv fn grouped_digits_end(text: [u8], from: u64) -> u64 {
+    let at = digits_end(text, from)
+    while at < text.len() && text[at] == ',' && digits_end(text, at + 1) == at + 4 {
+        at += 4
+    }
+    at
+}
+
+priv fn letters_end(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_letter(text[at]) {
+        at += 1
+    }
+    at
+}
+
+priv fn currency_index(sign: u8) -> Option<u64> {
+    std.slice.find_index(CURRENCIES, { c => c.sign == sign })
+}
+
+priv fn unit_index(text: [u8]) -> Option<u64> {
+    std.slice.find_index(UNITS, { u => listed(u.0, text) })
+}
+
+priv fn is_half_of_day(text: [u8]) -> bool {
+    listed("am pm a.m p.m a.m. p.m.", lowered(text))
+}
+
+priv fn say_unit(mut speech: Speech, text: [u8]) -> bool {
+    if is_half_of_day(text) {
+        push_word(mut speech, if has_byte(text, 'a') || has_byte(text, 'A') { b"a.m" } else { b"p.m" }, false)
+        return true
+    }
+    if unit_index(text) is .Some(i) {
+        say(mut speech, if speech.follows_one { UNITS[i].1 } else { UNITS[i].2 })
+        return true
+    }
+    false
+}
+
+priv fn say_decimal(mut speech: Speech, whole: [u8], fraction: [u8]) {
+    if whole.len() > 0 {
+        say(mut speech, whole_number_not_year(whole))
+    }
+    push_word(mut speech, b"point", true)
+    say(mut speech, digit_by_digit(fraction))
+}
+
+priv fn whole_number_not_year(digits: [u8]) -> str {
+    if value_of(digits) is .Some(n) { cardinal(n) } else { digit_by_digit(digits) }
+}
+
+priv fn say_money(mut speech: Speech, whole: [u8], fraction: [u8], currency: u64) {
+    let major = value_of(whole) ?? 2
+    let minor = (value_of(fraction) ?? 0) * (if fraction.len() == 1 { 10 } else { 1 })
+    let has_major = whole.len() > 0 && (major > 0 || minor == 0)
+    if has_major {
+        say(mut speech, whole_number_not_year(whole))
+        say(mut speech, if major == 1 { CURRENCIES[currency].one } else { CURRENCIES[currency].many })
+    }
+    if minor > 0 {
+        if has_major {
+            say(mut speech, "and")
+        }
+        say(mut speech, cardinal(minor))
+        say(mut speech, if minor == 1 { CURRENCIES[currency].cent } else { CURRENCIES[currency].cents })
+    }
+}
+
+priv fn scale_of(suffix: [u8], has_currency: bool) -> str {
+    if listed("k", suffix) || (has_currency && listed("K", suffix)) {
+        "thousand"
+    } else if has_currency && listed("m M mn", suffix) {
+        "million"
+    } else if has_currency && listed("b B bn", suffix) {
+        "billion"
+    } else if has_currency && listed("t T tn", suffix) {
+        "trillion"
+    } else {
+        ""
+    }
+}
+
+priv fn clock_end(text: [u8], from: u64) -> u64 {
+    let hour = digits_end(text, from)
+    let minute = hour + 3
+    if hour > from && hour - from <= 2 && minute <= text.len() && text[hour] == ':' && digits_end(text, hour + 1) == minute { minute } else { from }
+}
+
+priv fn say_clock(mut speech: Speech, clock: [u8], is_exact_hour_bare: bool) {
+    let colon = clock.len() - 3
+    say(mut speech, cardinal(value_of(clock[0..colon]) ?? 0))
+    let minute = value_of(clock[colon + 1..]) ?? 0
+    if minute == 0 {
+        say(mut speech, if is_exact_hour_bare { "o'clock" } else { "" })
+    } else {
+        say(mut speech, if minute < 10 { "oh" } else { "" })
+        say(mut speech, cardinal(minute))
+    }
+}
+
+priv fn say_fraction(mut speech: Speech, text: [u8]) -> bool {
+    let words = if listed("1/2", text) {
+        "half"
+    } else if listed("1/4", text) {
+        "quarter"
+    } else if listed("1/3", text) {
+        "third"
+    } else if listed("3/4", text) {
+        "three quarters"
+    } else if listed("2/3", text) {
+        "two thirds"
+    } else {
+        return false
+    }
+    if speech.follows_number {
+        say(mut speech, "and")
+    }
+    if text[0] == '1' {
+        say(mut speech, if speech.follows_number { "a" } else { "one" })
+    }
+    say(mut speech, words)
+    true
+}
+
+priv fn is_phone_number(text: [u8]) -> bool {
+    let from: u64 = 0
+    let groups: u64 = 0
+    while from < text.len() {
+        let end = digits_end(text, from)
+        let count = end - from
+        if end == text.len() {
+            return groups > 0 && count == 4
+        }
+        if count != 3 || text[end] != '-' {
+            return false
+        }
+        groups += 1
+        from = end + 1
+    }
+    false
+}
+
+priv fn joins_two_prices(text: [u8], dash: u64) -> bool {
+    is_digit(text[dash - 1]) && dash + 1 < text.len() && currency_index(text[dash + 1]).is_some()
+}
+
+priv fn is_time(text: [u8]) -> bool {
+    let clock = clock_end(text, 0)
+    let end = if clock > 0 { clock } else { digits_end(text, 0) }
+    end > 0 && end < 6 && (end == text.len() || is_half_of_day(text[end..]))
+}
+
+priv fn joins_two_times(text: [u8], dash: u64) -> bool {
+    let start = text[0..dash]
+    let end = text[dash + 1..]
+    is_time(start) && is_time(end) && !(all_digits(start) && all_digits(end))
+}
+
+priv fn joins_a_range(text: [u8], from: u64, dash: u64) -> bool {
+    let start = dash
+    while start > from && is_digit(text[start - 1]) {
+        start -= 1
+    }
+    let end = digits_end(text, dash + 1)
+    let is_whole = start == 0 && end == text.len()
+    if start == dash || end == dash + 1 {
+        return false
+    }
+    text[dash] == RANGE_DASH || (is_whole && (value_of(text[start..dash]) ?? 0) < (value_of(text[dash + 1..end]) ?? 0))
+}
+
+priv fn say_number_core(mut speech: Speech, text: [u8], next: [u8]) {
+    if is_phone_number(text) {
+        say(mut speech, digit_by_digit(text))
+        return
+    }
+    if say_fraction(mut speech, text) {
+        return
+    }
+    let currency: Option<u64> = .None
+    let is_head = true
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text[at]
+        let is_number_next = at + 1 < text.len() && (is_digit(text[at + 1]) || currency_index(text[at + 1]).is_some() || text[at + 1] == '.')
+        if currency_index(c) is .Some(i) {
+            currency = .Some(i)
+            is_head = true
+            at += 1
+        } else if is_digit(c) || (c == '.' && is_number_next && is_head) {
+            at = say_number_at(mut speech, text, at, is_head, currency, next)
+            currency = .None
+            is_head = false
+        } else if is_letter(c) {
+            let end = letters_end(text, at)
+            push_word(mut speech, text[at..end], false)
+            is_head = false
+            at = end
+        } else {
+            if at == 0 && c == '-' && is_number_next {
+                say(mut speech, "minus")
+            } else if (c == '-' || c == RANGE_DASH) && at > 0 && (joins_a_range(text, 0, at) || joins_two_prices(text, at) || joins_two_times(text, at)) {
+                say(mut speech, "to")
+                is_head = true
+            } else {
+                say_symbol(mut speech, c)
+            }
+            at += 1
+        }
+    }
+}
+
+priv fn say_number_at(mut speech: Speech, text: [u8], from: u64, is_head: bool, currency: Option<u64>, next: [u8]) -> u64 {
+    let clock = clock_end(text, from)
+    if clock > from {
+        let suffix = letters_end(text, clock)
+        let has_half = is_half_of_day(text[clock..]) || is_half_of_day(next)
+        say_clock(mut speech, text[from..clock], !has_half)
+        speech.follows_number = true
+        return if suffix > clock && say_unit(mut speech, text[clock..]) { text.len() } else { clock }
+    }
+    let whole = grouped_digits_end(text, from)
+    let fraction_from = if whole + 1 < text.len() && text[whole] == '.' && is_digit(text[whole + 1]) { whole + 1 } else { whole }
+    let fraction = digits_end(text, fraction_from)
+    let has_fraction = fraction > whole
+    let is_version = has_fraction && fraction + 1 < text.len() && text[fraction] == '.' && is_digit(text[fraction + 1])
+    speech.follows_one = !has_fraction && listed("1", text[from..whole])
+    speech.follows_number = true
+    if is_version {
+        say(mut speech, whole_number(text[from..whole]))
+        push_word(mut speech, b"point", true)
+        return whole + 1
+    }
+    let unit = if fraction < text.len() && text[fraction] == '%' { fraction + 1 } else { letters_end(text, fraction) }
+    let suffix = text[fraction..unit]
+    let scale = scale_of(suffix, currency.is_some())
+    if currency is .Some(i) && (scale.len() > 0 || listed(SCALE_WORDS, lowered(next)) || listed("m bn tn", next)) {
+        if has_fraction {
+            say_decimal(mut speech, text[from..whole], text[fraction_from..fraction])
+        } else {
+            say(mut speech, whole_number_not_year(text[from..whole]))
+        }
+        say(mut speech, scale)
+        if scale.len() > 0 {
+            say(mut speech, CURRENCIES[i].many)
+        } else {
+            speech.owed_unit = CURRENCIES[i].many.clone()
+        }
+        return unit
+    }
+    if currency is .Some(i) && fraction - fraction_from <= 2 {
+        say_money(mut speech, text[from..whole], text[fraction_from..fraction], i)
+        return fraction
+    }
+    if has_fraction {
+        say_decimal(mut speech, text[from..whole], text[fraction_from..fraction])
+    } else if listed("st nd rd th", lowered(suffix)) && value_of(text[from..whole]) is .Some(n) {
+        say(mut speech, ordinal(n))
+        return unit
+    } else {
+        let digits = text[from..whole]
+        let words = if is_head { whole_number(digits) } else { number_inside_word(digits) }
+        let plural_end = if listed("s", suffix) { unit } else if ends_with(text[fraction..], "'s") { text.len() } else { fraction }
+        if plural_end > fraction {
+            say(mut speech, plural(words))
+            return plural_end
+        }
+        say(mut speech, words)
+    }
+    if currency is .Some(i) {
+        say(mut speech, CURRENCIES[i].many)
+    }
+    if scale.len() > 0 {
+        say(mut speech, scale)
+        return unit
+    }
+    if unit_index(text[fraction..]).is_some() || is_half_of_day(text[fraction..]) {
+        let _ = say_unit(mut speech, text[fraction..])
+        return text.len()
+    }
+    if suffix.len() > 0 && say_unit(mut speech, suffix) { unit } else { fraction }
+}
+
+priv fn say_symbol(mut speech: Speech, c: u8) {
+    say(mut speech, match c {
+        '&' => "and"
+        '+' => "plus"
+        '=' => "equals"
+        '@' => "at"
+        '%' => "percent"
+        _ => ""
+    })
+}
+
+priv fn say_address(mut speech: Speech, text: [u8]) {
+    let at = std.bytes.find(text, 0, text.len(), "://")
+    at = if at < text.len() { at + 3 } else { 0 }
+    while at < text.len() {
+        let c = text[at]
+        let end = if is_letter(c) { letters_end(text, at) } else { digits_end(text, at) }
+        if end > at {
+            if is_letter(c) {
+                push_word(mut speech, text[at..end], false)
+            } else {
+                say(mut speech, number_inside_word(text[at..end]))
+            }
+            at = end
+        } else {
+            say(mut speech, match c {
+                '.' => "dot"
+                '/' => if at + 1 < text.len() { "slash" } else { "" }
+                '-' => "dash"
+                '_' => "underscore"
+                ':' => "colon"
+                _ => ""
+            })
+            say_symbol(mut speech, c)
+            at += 1
+        }
+    }
+}
+
+priv fn is_address(text: [u8]) -> bool {
+    std.bytes.find(text, 0, text.len(), "://") < text.len() || starts_with(text, "www.") || (has_byte(text, '@') && has_byte(text, '.'))
+}
+
+priv fn say_plain_core(mut speech: Speech, text: [u8]) {
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        let is_word_byte = i < text.len() && (is_letter(text[i]) || text[i] == '-' || text[i] == '\'')
+        if !is_word_byte {
+            push_word(mut speech, text[from..i], false)
+            if i < text.len() {
+                if text[i] == '.' && i > 0 && i + 1 < text.len() {
+                    if is_upper_letter(text[i + 1]) {
+                        push_mark(mut speech, ".")
+                        set_spaced(mut speech, true)
+                    } else {
+                        say(mut speech, "dot")
+                    }
+                }
+                say_symbol(mut speech, text[i])
+            }
+            from = i + 1
+        }
+    }
+}
+
+priv fn abbreviation_words(tokens: Vec<Token>, word: [u8], i: u64, next: [u8]) -> str {
+    let follows_name = tokens.len() > 0 && !tokens[tokens.len() - 1].is_mark && is_upper_letter(tokens[tokens.len() - 1].text[0])
+    let precedes_name = next.len() > 0 && is_upper_letter(next[0])
+    if follows_name && !precedes_name && listed("St.", word) {
+        "Street"
+    } else if follows_name && !precedes_name && listed("Dr.", word) {
+        "Drive"
+    } else {
+        ABBREVIATIONS[i].words.clone()
+    }
+}
+
+priv fn say_core(mut speech: Speech, text: [u8], next: [u8]) {
+    let followed_number = speech.follows_number
+    let is_number = has_digit(text) && !is_address(text)
+    let hyphen = std.bytes.find(text, 0, text.len(), "-")
+    if hyphen < text.len() && is_initialism(text[0..hyphen]) {
+        push_word(mut speech, text[0..hyphen], false)
+        say_core(mut speech, text[hyphen + 1..], next)
+        return
+    }
+    if is_address(text) {
+        say_address(mut speech, text)
+    } else if is_number {
+        if text[0] == '#' && all_digits(text[1..]) {
+            say(mut speech, "number")
+        }
+        say_number_core(mut speech, text, next)
+    } else if followed_number && say_unit(mut speech, text) {
+        speech.follows_number = false
+    } else if abbreviation_index(text, next) is .Some(i) {
+        say(mut speech, abbreviation_words(speech.tokens, text, i, next))
+    } else if is_initialism(text) {
+        push_word(mut speech, text, false)
+    } else if say_roman(mut speech, text) {
+        speech.follows_number = false
+    } else {
+        if text[0] == '#' && text.len() > 1 && is_letter(text[1]) {
+            say(mut speech, "hashtag")
+        }
+        say_plain_core(mut speech, text)
+    }
+    speech.follows_number = is_number
+}
+
+priv fn inner_mark(text: [u8]) -> Option<u64> {
+    if is_address(text) {
+        return .None
+    }
+    for i in 1..text.len() {
+        let c = text[i]
+        let is_between_digits = is_digit(text[i - 1]) && i + 1 < text.len() && is_digit(text[i + 1])
+        let is_dots = c == '.' && i + 1 < text.len() && text[i + 1] == '.'
+        let is_split = has_byte(INNER_MARKS, c) || c == ELLIPSIS || is_dots || ((c == ',' || c == ':' || c == RANGE_DASH) && !is_between_digits)
+        if is_split {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn trailing_marks_from(speech: Speech, chunk: [u8], from: u64, next: [u8]) -> u64 {
+    let to = chunk.len()
+    while to > from {
+        let c = chunk[to - 1]
+        let is_word_period = c == '.' && period_belongs_to_word(chunk[from..to], next)
+        let is_unit_period = c == '.' && speech.follows_number && is_half_of_day(chunk[from..to])
+        let is_trailing = is_mark_byte(c) || c == '"' || c == '\'' || has_byte(JUNK, c)
+        if !is_trailing || is_word_period || is_unit_period || listed(ELISIONS, lowered(chunk[from..to])) {
+            break
+        }
+        to -= 1
+    }
+    to
+}
+
+priv fn closes_single_quote(text: [u8]) -> bool {
+    for i in 1..text.len() {
+        if text[i] == '\'' && !is_blank(text[i - 1]) && (i + 1 == text.len() || !is_letter(text[i + 1])) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_closing_marks(mut speech: Speech, chunk: [u8], from: u64, rest: [u8]) {
+    for i in from..chunk.len() {
+        let c = chunk[i]
+        if c == '\'' {
+            let follows_letter = i > 0 && is_letter(chunk[i - 1])
+            let is_possessive = follows_letter && (chunk[i - 1] == 's' || chunk[i - 1] == 'n') && (!speech.has_open_single_quote || closes_single_quote(rest))
+            if !is_possessive {
+                push_mark(mut speech, "”")
+                speech.has_open_single_quote = false
+            }
+        } else if c == '"' || c == OPEN_QUOTE {
+            push_mark(mut speech, "”")
+        } else if is_mark_byte(c) {
+            push_mark(mut speech, mark_symbol(c))
+        }
+    }
+}
+
+priv fn push_opening_marks(mut speech: Speech, chunk: [u8]) -> u64 {
+    let from: u64 = 0
+    while from < chunk.len() {
+        let c = chunk[from]
+        let starts_number = from + 1 < chunk.len() && is_digit(chunk[from + 1])
+        if c == '\'' {
+            let word_end = from + 1
+            while word_end < chunk.len() && (is_letter(chunk[word_end]) || chunk[word_end] == '\'') {
+                word_end += 1
+            }
+            if listed(ELISIONS, lowered(chunk[from..word_end])) {
+                break
+            }
+            if !starts_number {
+                push_mark(mut speech, "“")
+                speech.has_open_single_quote = true
+            }
+        } else if c == '"' {
+            push_mark(mut speech, "“")
+        } else if c == '-' || (c == '.' && starts_number) || !(is_mark_byte(c) || has_byte(JUNK, c)) {
+            break
+        } else {
+            push_mark(mut speech, mark_symbol(c))
+        }
+        from += 1
+    }
+    from
+}
+
+priv fn say_chunk(mut speech: Speech, chunk: [u8], next: [u8], rest: [u8]) {
+    let owed = std.mem.take(mut speech.owed_unit)
+    let is_dash = std.slice.all(chunk, { c => c == '-' || c == RANGE_DASH || c == LONG_DASH })
+    if is_dash {
+        push_mark(mut speech, "—")
+        return
+    }
+    let from = push_opening_marks(mut speech, chunk)
+    let to = trailing_marks_from(speech, chunk, from, next)
+    while from < to {
+        let core = chunk[from..to]
+        let count = inner_mark(core) ?? core.len()
+        let reaches_next = from + count == to && to == chunk.len()
+        say_core(mut speech, core[0..count], if reaches_next { next } else { next[0..0] })
+        from += count
+        while from < to && (is_mark_byte(chunk[from]) || chunk[from] == '"') && chunk[from] != '-' {
+            set_spaced(mut speech, false)
+            push_mark(mut speech, if chunk[from] == '"' { "”" } else { mark_symbol(chunk[from]) })
+            from += 1
+        }
+    }
+    say(mut speech, owed)
+    set_spaced(mut speech, false)
+    push_closing_marks(mut speech, chunk, to, rest)
+    speech.follows_number = speech.follows_number && to == chunk.len()
+    if rest.len() == 0 && to == chunk.len() && ends_with(chunk, ".") {
+        push_mark(mut speech, ".")
+    }
+}
+
+priv fn bare_word(chunk: [u8]) -> [u8] {
+    let range = word_from(chunk, 0)
+    chunk[range.from..range.to]
+}
+
+priv fn is_shouted(sentence: [u8]) -> bool {
+    let longest_word: u64 = 0
+    let words: u64 = 0
+    let at: u64 = 0
+    while at < sentence.len() {
+        let end = letters_end(sentence, at)
+        longest_word = std.num.max(longest_word, end - at)
+        words += if end - at > 1 { 1 } else { 0 }
+        at = end + 1
+    }
+    is_upper(sentence) && longest_word >= 4 && words >= 2
+}
+
+priv fn tokens_of(spoken: [u8]) -> Vec<Token> {
+    let sentence = if is_shouted(spoken) { lowered(spoken) } else { spoken.to_vec() }
+    let chunks: Vec<Range> = []
+    let from: u64 = 0
+    for i in 0..=sentence.len() {
+        if i == sentence.len() || is_blank(sentence[i]) {
+            if i > from {
+                chunks.push(Range { from, to: i })
+            }
+            from = i + 1
+        }
+    }
+    let speech = Speech { tokens: [], follows_number: false, follows_one: false, owed_unit: "", has_open_single_quote: false }
+    for i in 0..chunks.len() {
+        let is_last = i + 1 == chunks.len()
+        let next = if is_last { sentence[0..0] } else { sentence[chunks[i + 1].from..chunks[i + 1].to] }
+        say_chunk(mut speech, sentence[chunks[i].from..chunks[i].to], if is_half_of_day(next) { next } else { bare_word(next) }, sentence[chunks[i].to..])
+        set_spaced(mut speech, true)
+    }
+    speech.tokens
+}
