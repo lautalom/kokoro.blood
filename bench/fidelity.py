@@ -51,7 +51,7 @@ def main():
     stock_b = speak(exact, rows, voice, False)
     with tempfile.TemporaryDirectory() as folder:
         weights = str(reference.DEV / "weights.bin")
-        command = [arguments.engine_dev_binary, weights, "af_heart", str(arguments.rows), f"{folder}/o", "1"]
+        command = [arguments.engine_dev_binary, weights, "af_heart", str(arguments.rows), f"{folder}/o", "1", "1"]
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         ours = [np.fromfile(f"{folder}/o.{i}.f32", dtype="<f4").astype(np.float64) for i in range(len(rows))]
     summarize("ours vs PyTorch, same noise", same_noise, ours)

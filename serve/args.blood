@@ -1,0 +1,67 @@
+namespace kokoro_serve
+
+const VERSION: str = "0.2.0"
+const USAGE: str = "usage: kokoro-serve --model weights.bin [--port 8880] [--host 127.0.0.1] | --help | --version"
+
+pub struct Usage { pub why: str }
+
+struct Options {
+    model: str
+    host: std.sys.Ipv4Addr
+    port: u16
+}
+
+priv fn answer_without_a_job(args: [str]) -> Option<str> {
+    if args.len() != 1 { return .None }
+    match args[0] {
+        "--help" => .Some(USAGE)
+        "--version" => .Some("kokoro-serve $VERSION")
+        _ => .None
+    }
+}
+
+priv fn port_from(text: str) -> u16 fails { Usage } {
+    let port = try { std.num.parse_u64(text)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    if port == 0 || port > 65535 {
+        fail Usage { why: "--port takes a number from 1 to 65535, not $text" }
+    }
+    port.to_u16()
+}
+
+priv fn host_from(text: str) -> std.sys.Ipv4Addr fails { Usage } {
+    let parts = text.split(".")
+    let octets: [u8; 4] = [0; 4]
+    let is_address = parts.len() == 4
+    for i in 0..std.num.min(parts.len(), 4) {
+        let part = try { std.num.parse_u64(parts[i])? } catch { std.Malformed { .. } | std.Overflow { .. } => 256 }
+        if part > 255 { is_address = false } else { octets[i] = part.to_u8() }
+    }
+    if !is_address {
+        fail Usage { why: "--host takes an IPv4 address such as 127.0.0.1, not $text" }
+    }
+    std.sys.Ipv4Addr.from_octets(octets)
+}
+
+priv fn is_loopback(host: std.sys.Ipv4Addr) -> bool {
+    host.octets()[0] == 127
+}
+
+priv fn parse(args: [str]) -> Options fails { Usage } {
+    let options = Options { model: "", host: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: 8880 }
+    let at: u64 = 0
+    while at < args.len() {
+        let is_known = args[at] == "--model" || args[at] == "--port" || args[at] == "--host"
+        if !is_known { fail Usage { why: "unknown argument ${args[at]}" } }
+        if at + 1 == args.len() || args[at + 1].len() == 0 || args[at + 1].starts_with("--") {
+            fail Usage { why: "${args[at]} needs a value" }
+        }
+        match args[at] {
+            "--model" => { options.model = args[at + 1].clone() }
+            "--port" => { options.port = port_from(args[at + 1])? }
+            _ => { options.host = host_from(args[at + 1])? }
+        }
+        at += 2
+    }
+    if options.model.len() == 0 { fail Usage { why: "--model is missing" } }
+    options
+}

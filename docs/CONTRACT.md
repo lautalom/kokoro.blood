@@ -22,11 +22,13 @@ Fixed before parallel work starts. A worker that needs to change something here 
 | `engine/` | `kokoro_engine` | engine worker | only here | `[]` |
 | `speaker/` | `kokoro_speaker` | integration | sound output only | `[]` |
 | `app/` | `kokoro` (binary `kokoro.blood`) | integration | none | `[.Fs, .Stdio, .Env, .Clock]` at most |
+| `mp3/` | `kokoro_mp3` | integration | none | `[]` |
+| `serve/` | `kokoro_serve` (binary `kokoro-serve`) | integration | none | network and processes |
 | `tools/lexicon.py` | - | text worker | | |
 | `tools/export_weights.py`, `tools/reference.py` | - | engine worker | | |
 | `bench/` | - | bench worker | | |
 
-Each Blood package stands alone until integration adds the root `workspace.blood`, so run `blood` from inside the package folder. No package may declare `.Net` or `.Process`.
+Each Blood package stands alone until integration adds the root `workspace.blood`, so run `blood` from inside the package folder. No package that `kokoro.blood` is built from may declare `.Net` or `.Process`.
 
 ## Weight container `weights.bin`
 
@@ -49,11 +51,11 @@ pub struct Utterance { tokens: Vec<u32>, style_row: u64 }
 - `tokens` is `[0, ids.., 0]` using `config.json` `vocab`, at most 512 long. `style_row` is the phoneme codepoint count minus 1, counted before unknown symbols are dropped, as PyTorch does (`pack[len(ps)-1]`), and at most 509.
 - `kokoro_text` exposes one entry point: text plus lexicon bytes to an ordered list of utterances, one per sentence. Sentences over the limit split at clause punctuation, then at spaces. The first utterance is kept short, splitting at the first clause boundary if the sentence is long, for low time to first audio.
 - `kokoro_engine` defines its own identical struct; the app converts. No shared package is needed for two fields.
-- The engine takes a batch of utterances and returns 24 kHz mono `f32` samples per utterance, in input order.
+- The engine takes a batch of utterances and a speed, and returns 24 kHz mono `f32` samples per utterance, in input order.
 
 ## Model behaviour
 
-- Reference: `kokoro/model.py: forward_with_tokens`, speed 1.
+- Reference: `kokoro/model.py: forward_with_tokens`. Speed divides the predicted durations before they are rounded, from 0.25 to 4.
 - InstanceNorm and the bidirectional LSTMs see the whole utterance. Padding must therefore be masked: masked mean and variance, reverse LSTM starting at the true end, zeros past the end before every convolution. **A batched result must match the same utterance run alone.**
 - As built, the engine packs utterances end to end instead of padding them to a common length, so length buckets have nothing to save. Measured on the chapter, sorting by length gave no clear gain inside streaming windows and 1.1 to 1.4% over the whole text.
 - Noise is deterministic and per utterance, so output does not depend on batching. All arithmetic is wrapping `u32`:
@@ -69,6 +71,14 @@ SineGen randn_like[t, h]   = normal(1, 9 t + h)
 ```
 
 `tools/reference.py` patches `torch.rand` and `torch.randn_like` in `kokoro.istftnet` with exactly this.
+
+## Between kokoro-serve and kokoro.blood
+
+`kokoro-serve` runs the `kokoro.blood` next to it once per request, at most two at a time.
+
+- `--model FILE --voices` prints one voice name per line.
+- `--in /dev/stdin --out /dev/stdout --stream` writes a 44-byte WAV header, then the samples as they are ready.
+- Exit code 3 means the text has nothing to say. Any other failure is 1, with the reason on stderr.
 
 ## The `--bench` line
 

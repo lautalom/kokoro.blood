@@ -26,6 +26,7 @@ FIXTURES = {
     "long": "; ".join(CLAUSES) + ".",
 }
 BATCH_SIZE = 60
+SPEEDS = [0.25, 0.7, 1.5, 4.0]
 MASK = np.uint64(0xFFFFFFFF)
 
 
@@ -108,7 +109,7 @@ def probes(model):
     yield "post", gen.conv_post
 
 
-def run(model, ids, style):
+def run(model, ids, style, speed=1):
     seen = {}
 
     def keep(name):
@@ -118,7 +119,7 @@ def run(model, ids, style):
         return hook
 
     hooks = [m.register_forward_hook(keep(n)) for n, m in probes(model)]
-    audio, durations = model.forward_with_tokens(torch.tensor([ids]), style)
+    audio, durations = model.forward_with_tokens(torch.tensor([ids]), style, speed)
     for h in hooks:
         h.remove()
     return audio.numpy(), durations.reshape(-1).numpy(), seen
@@ -142,6 +143,9 @@ def main():
         lines.append(" ".join(map(str, [row, *ids])))
         (args.out / f"{name}.txt").write_text(lines[-1] + "\n")
         np.savez(args.out / f"{name}.npz", audio=audio, durations=durations, fp16_audio=half_audio, fp16_durations=half_durations, **seen)
+        for speed in SPEEDS:
+            changed, changed_durations, _ = run(rounded, ids, voice[row].half().float(), speed)
+            np.savez(args.out / f"{name}@{speed}.npz", audio=changed, durations=changed_durations)
         flips = int((durations != half_durations).sum())
         print(f"{name}: {len(ids)} tokens, {durations.sum()} frames, {len(audio)} samples, durations changed by fp16 weights: {flips}")
     (args.out / "mixed.txt").write_text("\n".join(lines) + "\n")

@@ -22,5 +22,5 @@ curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/w
 echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --play
 \`\`\`
 
-\`SHA256SUMS.txt\` covers both files. The binary is not notarized. If you download it with a browser, macOS blocks it until you run \`xattr -d com.apple.quarantine kokoro.blood\`.
+\`SHA256SUMS.txt\` covers both files. The programs are not notarized. If you download them with a browser, macOS blocks them until you run \`xattr -d com.apple.quarantine kokoro.blood kokoro-serve\`.
 NOTES

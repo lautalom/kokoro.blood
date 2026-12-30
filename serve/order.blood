@@ -1,0 +1,130 @@
+namespace kokoro_serve
+
+const SLOWEST: f64 = 0.25
+const FASTEST: f64 = 4.0
+const SPEEDS: str = "0.25 to 4"
+const OPENAI_VOICES: [(str, str); 13] = [
+    ("alloy", "af_alloy"),
+    ("ash", "am_michael"),
+    ("ballad", "am_fenrir"),
+    ("cedar", "am_eric"),
+    ("coral", "af_bella"),
+    ("echo", "am_echo"),
+    ("fable", "am_puck"),
+    ("marin", "af_heart"),
+    ("nova", "af_nova"),
+    ("onyx", "am_onyx"),
+    ("sage", "af_sarah"),
+    ("shimmer", "af_sky"),
+    ("verse", "am_liam"),
+]
+
+pub struct Refusal {
+    pub status: u16
+    pub message: str
+    pub param: Option<str>
+}
+
+@derive(Copy, Eq)
+enum Format {
+    Mp3
+    Wav
+    Pcm
+}
+
+struct Order {
+    text: str
+    voice: str
+    asked_voice: str
+    format: Format
+    speed: f64
+    ignores_instructions: bool
+}
+
+pub fn Format.name(f: Format) -> str {
+    match f {
+        .Mp3 => "mp3"
+        .Wav => "wav"
+        .Pcm => "pcm"
+    }
+}
+
+pub fn Format.media_type(f: Format) -> str {
+    match f {
+        .Mp3 => "audio/mpeg"
+        .Wav => "audio/wav"
+        .Pcm => "audio/pcm"
+    }
+}
+
+pub fn Order.summary(o: Order) -> str {
+    let voice = if o.voice == o.asked_voice { o.voice.clone() } else { "${o.voice} for ${o.asked_voice}" }
+    let ignored = if o.ignores_instructions { ", instructions ignored" } else { "" }
+    "200 $voice ${o.format.name()}, ${o.text.len()} bytes of text$ignored"
+}
+
+priv fn bad(param: str, message: str) -> Refusal {
+    Refusal { status: 400, message: message.clone(), param: .Some(param.clone()) }
+}
+
+priv fn text_of(body: std.json.Cursor, name: str) -> Option<str> fails { Refusal } {
+    try { body.opt_str(name)? } catch { std.json.Bad { .. } => fail bad(name, "$name must be a string") }
+}
+
+priv fn format_from(name: str) -> Format fails { Refusal } {
+    match name {
+        "mp3" => .Mp3
+        "wav" => .Wav
+        "pcm" => .Pcm
+        _ => fail bad("response_format", "response_format $name is not supported, choose one of: mp3, wav, pcm")
+    }
+}
+
+priv fn asked_voice(body: std.json.Cursor) -> str fails { Refusal } {
+    try {
+        let voice = body.opt_field("voice")? ?? fail bad("voice", "voice is missing")
+        let named = if voice.kind()? == .Object { voice.field("id")? } else { voice }
+        named.as_str()?
+    } catch {
+        std.json.Bad { .. } => fail bad("voice", "voice must be a name, or an object with an id")
+        e => fail e
+    }
+}
+
+priv fn voice_for(asked: str, voices: [str]) -> str fails { Refusal } {
+    if std.slice.any(voices, { v => v == asked }) { return asked.clone() }
+    for (theirs, ours) in OPENAI_VOICES {
+        if theirs == asked && std.slice.any(voices, { v => v == ours }) { return ours.clone() }
+    }
+    fail bad("voice", "unknown voice $asked, choose one of: ${std.text.join(voices.to_vec(), ", ")}")
+}
+
+priv fn speed_of(body: std.json.Cursor) -> f64 fails { Refusal } {
+    let speed = try { body.f64_or("speed", 1.0)? } catch { std.json.Bad { .. } => std.f64.NAN }
+    if !(speed >= SLOWEST && speed <= FASTEST) { fail bad("speed", "speed must be a number from $SPEEDS") }
+    speed
+}
+
+priv fn order_from(json: [u8], voices: [str]) -> Order fails { Refusal } {
+    let body = std.json.Cursor.new(json)
+    let is_object = try {
+        let _ = std.json.Doc.parse_bytes(json)?
+        body.kind()? == .Object
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    if !is_object { fail Refusal { status: 400, message: "the body is not a JSON object", param: .None } }
+    let text = text_of(body, "input")? ?? ""
+    if text.len() == 0 { fail bad("input", "input is missing or empty") }
+    let stream_format = text_of(body, "stream_format")? ?? "audio"
+    if stream_format != "audio" { fail bad("stream_format", "stream_format $stream_format is not supported, only audio is") }
+    let asked = asked_voice(body)?
+    Order {
+        text,
+        voice: voice_for(asked, voices)?,
+        asked_voice: asked,
+        format: format_from(text_of(body, "response_format")? ?? "mp3")?,
+        speed: speed_of(body)?,
+        ignores_instructions: (text_of(body, "instructions")? ?? "").len() > 0,
+    }
+}

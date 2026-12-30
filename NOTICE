@@ -15,8 +15,13 @@ The weights file (weights.bin) is a converted copy of other people's work:
   Apache License 2.0. The letter-to-sound table in text/letters_table.blood is trained on it.
   https://github.com/hexgrad/misaki
 
-The binary contains the Blood runtime, Copyright (c) 2026 Anomaly, MIT License.
+The programs contain the Blood runtime, and kokoro-serve also Blood's HTTP library,
+Copyright (c) 2026 Anomaly, MIT License.
 https://github.com/anomalyco/blood
+
+The number tables of the MP3 encoder in mp3/tables.blood were converted from minimp3,
+by lieff, which is in the public domain (CC0 1.0).
+https://github.com/lieff/minimp3
 
 MIT License, for the two parts named above:
 

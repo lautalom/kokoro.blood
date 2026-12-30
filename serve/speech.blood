@@ -1,0 +1,119 @@
+namespace kokoro_serve
+
+const WAV_HEADER_BYTES: u64 = 44
+const EXIT_WITH_NOTHING_TO_SAY: u8 = 3
+const TENTH_OF_A_SECOND: u64 = 4_800
+const HEADER_OF_A_TENTH_OF_A_SECOND: [u8; 44] = [
+    0x52, 0x49, 0x46, 0x46, 0xE4, 0x12, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20, 16, 0, 0, 0, 1, 0, 1, 0,
+    0xC0, 0x5D, 0, 0, 0x80, 0xBB, 0, 0, 2, 0, 16, 0, 0x64, 0x61, 0x74, 0x61, 0xC0, 0x12, 0, 0,
+]
+
+struct Speaker {
+    program: str
+    model: str
+    voices: Vec<str>
+}
+
+enum Piece {
+    Sound(Vec<u8>)
+    End
+    Failed(str)
+}
+
+struct NobodyListens {}
+
+struct Shaper {
+    format: Format
+    header_left: u64
+    mp3: kokoro_mp3.Encoder
+}
+
+priv fn Shaper.new(format: Format) -> Shaper {
+    Shaper {
+        format,
+        header_left: if format == .Wav { 0 } else { WAV_HEADER_BYTES },
+        mp3: kokoro_mp3.Encoder.new(),
+    }
+}
+
+priv fn Shaper.push(mut s: Shaper, wav: [u8]) -> Vec<u8> {
+    let skipped = std.num.min(s.header_left, wav.len)
+    s.header_left -= skipped
+    let out = std.bytes.Bytes.new()
+    let sound = wav[skipped..wav.len]
+    if s.format == .Mp3 { s.mp3.push(sound, mut out) } else { out.push_bytes(sound) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn Shaper.finish(mut s: Shaper) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if s.format == .Mp3 { s.mp3.finish(mut out) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn command_for(speaker: Speaker, order: Order) -> std.sys.Command {
+    let command = std.sys.command(speaker.program)
+    for word in ["--model", speaker.model.clone(), "--voice", order.voice.clone(), "--speed", "${order.speed}", "--in", "/dev/stdin", "--out", "/dev/stdout", "--stream"] {
+        std.sys.arg(mut command, word)
+    }
+    command
+}
+
+priv fn hand_over(audio: std.sync.Channel<Piece>, move sound: Vec<u8>) fails { NobodyListens } {
+    if sound.len() > 0 && audio.send(.Sound(move sound)).is_err() { fail NobodyListens {} }
+}
+
+priv fn relay(mut child: std.sys.IoChild, text: str, mut shaper: Shaper, audio: std.sync.Channel<Piece>) needs { std.sys.Process } fails { std.sys.IoError, NobodyListens } {
+    try {
+        child.write_all(text)?
+    } catch {
+        std.sys.IoError { kind: .BrokenPipe, .. } => {}
+        e => fail e
+    }
+    child.close_stdin()
+    let wav = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut wav)? > 0 {
+        hand_over(audio, shaper.push(wav))?
+        wav.clear()
+    }
+}
+
+priv fn conclude(move child: std.sys.IoChild, mut shaper: Shaper, audio: std.sync.Channel<Piece>) -> Piece needs { std.sys.Process } fails { std.sys.IoError, NobodyListens } {
+    let output = std.sys.IoChild.close(move child)?
+    match output.status {
+        .Code { code: 0 } => {}
+        .Code { code: EXIT_WITH_NOTHING_TO_SAY } => {
+            let silence: Vec<u8> = Vec.filled(TENTH_OF_A_SECOND, 0)
+            hand_over(audio, shaper.push(HEADER_OF_A_TENTH_OF_A_SECOND))?
+            hand_over(audio, shaper.push(silence))?
+        }
+        _ => return .Failed(output.stderr.trim().clone())
+    }
+    hand_over(audio, shaper.finish())?
+    .End
+}
+
+priv fn speak(speaker: Speaker, order: Order, audio: std.sync.Channel<Piece>) -> Piece needs { std.sys.Process } {
+    let shaper = Shaper.new(order.format)
+    try {
+        let child = std.sys.spawn_io(command_for(speaker, order), std.sys.SpawnOptions.piped())?
+        try {
+            relay(mut child, order.text, mut shaper, audio)?
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                fail e
+            }
+        }
+        conclude(move child, mut shaper, audio)?
+    } catch {
+        std.sys.IoError { path, kind } => .Failed("$path: ${kind.message()}")
+        NobodyListens {} => .End
+    }
+}
+
+priv fn voices_of(program: str, model: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command(program)
+    for word in ["--model", model.clone(), "--voices"] { std.sys.arg(mut command, word) }
+    [line.clone() for line in std.sys.Process.run(command)?.stdout.lines() if line.len() > 0]
+}

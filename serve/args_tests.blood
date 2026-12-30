@@ -1,0 +1,32 @@
+namespace kokoro_serve
+
+priv fn usage_error(args: [str]) -> str {
+    try {
+        let _ = parse(args)?
+        "accepted"
+    } catch {
+        Usage { why } => why
+    }
+}
+
+test "only this machine can reach the server unless asked otherwise" {
+    let options = parse(["--model", "w.bin"])?
+    assert options.model == "w.bin" && options.port == 8880
+    assert options.host.text() == "127.0.0.1" && is_loopback(options.host)
+    let open = parse(["--host", "0.0.0.0", "--port", "1", "--model", "w.bin"])?
+    assert open.host.text() == "0.0.0.0" && !is_loopback(open.host) && open.port == 1
+    assert parse(["--model", "w.bin", "--port", "65535"])?.port == 65535
+}
+
+test "a bad value is refused even next to good ones" {
+    for port in ["0", "65536", "-1", "http", "99999999999999999999999"] {
+        assert usage_error(["--model", "w.bin", "--host", "127.0.0.1", "--port", port.clone()]) == "--port takes a number from 1 to 65535, not $port"
+    }
+    for host in ["localhost", "127.0.0", "127.0.0.0.1", "256.0.0.1", "1.2.3.", "::1"] {
+        assert usage_error(["--model", "w.bin", "--port", "8880", "--host", host.clone()]) == "--host takes an IPv4 address such as 127.0.0.1, not $host"
+    }
+    assert usage_error(["--port", "8880"]) == "--model is missing"
+    assert usage_error(["--model"]) == "--model needs a value"
+    assert usage_error(["--model", "--port", "1"]) == "--model needs a value"
+    assert usage_error(["--model", "w.bin", "--voice", "af_heart"]) == "unknown argument --voice"
+}

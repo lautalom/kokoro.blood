@@ -38,9 +38,10 @@ priv fn verify(path: str) needs { std.sys.Fs, std.sys.Stdio, kokoro_engine.gpu.S
 }
 
 priv fn speak(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, kokoro_engine.gpu.Shim } fails { Usage, kokoro_engine.Error, std.sys.IoError, std.Malformed, std.Overflow } {
-    if args.len() != 5 { fail Usage {} }
+    if args.len() != 6 { fail Usage {} }
     let batch = read_batch(std.sys.Fs.read_text(args[2])?)?
     let rounds = std.num.parse_u64(args[4])?
+    let speed = std.num.parse_f64(args[5])?
     let opening = std.perf.now_ns()
     let engine = kokoro_engine.open(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[0]))?)?
     defer kokoro_engine.Engine.close(move engine)
@@ -48,7 +49,7 @@ priv fn speak(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, kokoro_engine.g
     let voice = engine.voice(args[1])?
     for round in 0..rounds {
         let start = std.perf.now_ns()
-        let spoken = engine.synthesize(voice, batch)?
+        let spoken = engine.synthesize(voice, speed, batch)?
         let elapsed = milliseconds_since(start)
         let samples: u64 = 0
         for s in spoken { samples += s.samples.len() }
@@ -64,7 +65,7 @@ pub fn main() -> u8 {
             if args.len() == 2 && args[0] == "verify" { verify(args[1])? } else { speak(args)? }
             0
         } catch {
-            Usage { .. } => complain("usage: kokoro_dev WEIGHTS VOICE BATCH OUT_PREFIX|- ROUNDS, or: kokoro_dev verify WEIGHTS")
+            Usage { .. } => complain("usage: kokoro_dev WEIGHTS VOICE BATCH OUT_PREFIX|- ROUNDS SPEED, or: kokoro_dev verify WEIGHTS")
             std.sys.IoError { path, kind } => complain("$path: $kind")
             std.Malformed { .. } | std.Overflow { .. } => complain("the batch file is not lines of numbers")
             e => complain(e.message())
