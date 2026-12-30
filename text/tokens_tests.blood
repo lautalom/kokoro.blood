@@ -130,3 +130,32 @@ test "every numeral up to three hundred ninety nine reads back" {
         assert roman_value(text).is_none()
     }
 }
+
+test "a Markdown link is read as its text" {
+    assert spoken_words("Read [the full guide](https://a.io/guide_(old)) first.") == "Read the full guide first."
+    assert spoken_words("[docs](https://a.io \"The docs\"), [more](#more)") == "docs, more"
+    assert spoken_words("[![build](https://a.io/b.svg)](https://a.io) passes") == "build passes"
+    assert spoken_words("see [1] (really) and [2](not a link)") == "see (one) (really) and (two)(not a link)"
+}
+
+test "a hash sign is a heading, a number or a hashtag" {
+    assert spoken_words("## Features") == "Features"
+    assert spoken_words("#1 and #release") == "number one and hashtag release"
+}
+
+test "short day and month names are read in full" {
+    assert spoken_words("Fri at noon, Mon. at one") == "Friday at noon, Monday at one"
+    assert spoken_words("Oct 5, 5 Oct, Mar 3") == "October five, five October, March three"
+    assert spoken_words("I asked Jan and Mar") == "I asked Jan and Mar"
+    assert spoken_words("red vs blue") == "red versus blue"
+}
+
+test "a hyphen between two times is read as to" {
+    assert spoken_words("10:30-11:30 AM") == "ten thirty to eleven thirty a.m"
+    assert spoken_words("9am-5pm") == "nine a.m to five p.m"
+    assert spoken_words("won 3-2") == "won three two"
+}
+
+test "an initialism keeps its letters before a hyphen" {
+    assert spoken_words("a U.S.-based firm") == "a U.S. based firm"
+}

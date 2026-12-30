@@ -165,7 +165,7 @@ priv fn look_up(lexicon: [u8], text: [u8], tag: Tag, stress: Stress, ahead: Ahea
             sound = variant(lexicon, entry, .Default)?
         }
     }
-    if sound is .Some(ids) && ids.len() > 0 && (!is_acronym || ids.contains(PRIMARY_STRESS)) {
+    if sound is .Some(ids) && ids.len() > 0 {
         return .Some(stressed(ids.clone(), stress))
     }
     spelled(lexicon, word)?
@@ -300,6 +300,8 @@ priv fn special_sound(word: [u8], tag: Tag, ahead: Ahead) -> Option<str> {
         .Some("ɐm")
     } else if listed("to To", word) && !is_pause {
         .Some(if ahead.next == .Vowel { "tʊ" } else { "tə" })
+    } else if listed("wifi", lowered(word)) {
+        .Some("wˈIfˌI")
     } else if listed("'ve 'VE", word) {
         .Some("əv")
     } else if listed("'re 'RE", word) {
@@ -342,7 +344,7 @@ priv fn known_sound(lexicon: [u8], text: [u8], tag: Tag, ahead: Ahead) -> Option
     let stress: Stress = if is_lower(text) { .Keep } else if is_upper(text) { .Shout } else { .Capital }
     let word = text.to_vec()
     let is_simple_case = is_upper(text) || (text.len() > 1 && is_lower(text[1..]))
-    if text.len() > 1 && !is_lower(text) && is_simple_case && (tag != .Name || text.len() > 7) && find(lexicon, text)?.is_none() {
+    if text.len() > 1 && !is_lower(text) && is_simple_case && (tag != .Name || text.len() > 7 || has_byte(text, '\'')) && find(lexicon, text)?.is_none() {
         let lower = lowered(text)
         if find(lexicon, lower)?.is_some() || inflected(lexicon, lower, tag, stress, ahead)?.is_some() {
             word = lower

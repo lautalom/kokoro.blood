@@ -36,7 +36,7 @@ Header, 64 bytes: magic `KOKOROB1` (8 bytes), `u32` version = 1, `u32` entry_cou
 Index entry, 128 bytes: `name` 64 bytes NUL padded, `u32` dtype (0 = f16, 1 = f32, 2 = u8, 3 = u32), `u32` rank, `u32[4]` dims (unused = 1), `u64` offset, `u64` bytes, `u32` crc32 of the data, zero padding.
 
 - CRC-32 is the zlib polynomial. Data offsets are 64-byte aligned. The file is zero padded to a multiple of 16384.
-- Opening always checks magic, version, `file_bytes` against the real size, the index CRC, and that every entry is in bounds and its byte count matches dtype and dims. Data CRCs are checked only on request, because reading 160 MB would dominate startup.
+- Opening always checks magic, version, `file_bytes` against the real size, the index CRC, and that every entry is in bounds and its byte count matches dtype and dims. Data CRCs are checked only on request: reading all 173 MB takes about 8 ms of a 25 ms start, and longer when the file is not in memory yet. Samples that are not finite are always refused.
 - Entries that cross a boundary: `g2p.lexicon` (u8, opaque, built by `tools/lexicon.py: build_lexicon() -> bytes`) and `voice.<name>` (f16, `[510, 256]`). Every other name and tensor layout is private to the exporter and engine. Weight norm is fused at export.
 
 ## Text to engine

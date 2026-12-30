@@ -132,6 +132,21 @@ test "a barrier is placed exactly where a dispatch depends on an earlier one" {
     assert p.list[0].needs_barrier == 0 && p.list[1].needs_barrier == 0 && p.list[2].needs_barrier == 1
 }
 
+test "sound that is not numbers and endless sentences are refused" {
+    check_samples([0.0, -1.0, 1.0])?
+    assert (try check_samples([0.0, std.f32.NAN])).is_err()
+    assert (try check_samples([std.f32.INFINITY])).is_err()
+    check_frames(MOST_FRAMES)?
+    assert (try check_frames(MOST_FRAMES + 1)).is_err()
+}
+
+test "bytes hidden after a tensor's name change the layout" {
+    let file = small_file()
+    let layout = kokoro_engine.weights.model_layout(file)
+    file.put_u32_le(NAME_AT + 60, 1)
+    assert kokoro_engine.weights.model_layout(file) != layout
+}
+
 test "inputs the model cannot take are refused before the GPU sees them" {
     let ok = Utterance { tokens: [0, 50, 0], style_row: 509 }
     check([ok])?

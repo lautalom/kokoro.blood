@@ -76,7 +76,7 @@ jobs:
 
   ci-pass:
     name: ci-pass
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always()
     needs: [scope, mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

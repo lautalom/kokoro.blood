@@ -79,16 +79,19 @@ pub fn parse(file: [u8]) -> Map<str, Entry> fails { kokoro_engine.Error } {
     entries
 }
 
-pub fn model_layout(file: [u8]) -> u32 {
+pub fn model_layout(file: [u8]) -> str {
     let start = std.bytes.load_u64_le(file, 16)
     let index = file[start..start + std.bytes.load_u64_le(file, 24)]
-    let layout: u32 = 0
+    let shapes: Vec<u8> = []
     for i in 0..index.len() / ENTRY_BYTES {
         let shape = index[i * ENTRY_BYTES..i * ENTRY_BYTES + OFFSET_FIELD]
         if !shape.starts_with(kokoro_engine.VOICE_PREFIX) && !shape.starts_with(kokoro_engine.LEXICON) {
-            layout = std.hash.crc32_from(layout, shape)
+            shapes.push_bytes(shape)
         }
     }
+    let digest = std.crypto.sha256(shapes)
+    let layout: str = ""
+    std.enc.push_hex(mut layout, digest, digest.len())
     layout
 }
 

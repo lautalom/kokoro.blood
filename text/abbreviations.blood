@@ -27,7 +27,10 @@ priv fn final_name(move short: str, move words: str) -> Abbreviation {
     Abbreviation { short, words, ending: .MayEndSentence, needs_capital: true }
 }
 
-const ABBREVIATIONS: [Abbreviation; 54] = [
+const SHORT_WITHOUT_PERIOD: str = "vs Mon Tue Tues Wed Thu Thur Thurs Fri Feb Aug Sept Oct Nov Dec"
+const SHORT_BEFORE_A_DAY: str = "Jan Mar Apr Jun Jul Sep"
+
+const ABBREVIATIONS: [Abbreviation; 64] = [
     title("mr", "Mr."), title("mrs", "Mrs."), title("ms", "Ms."), title("dr", "Doctor"), title("st", "Saint"),
     title("prof", "Professor"), title("rev", "Reverend"), title("gen", "General"), title("sen", "Senator"),
     title("rep", "Representative"), title("gov", "Governor"), title("capt", "Captain"), title("lt", "Lieutenant"),
@@ -44,15 +47,19 @@ const ABBREVIATIONS: [Abbreviation; 54] = [
     final_name("co", "Company"), final_name("ave", "Avenue"), final_name("blvd", "Boulevard"), final_name("rd", "Road"),
     title("jan", "January"), title("feb", "February"), title("mar", "March"), title("apr", "April"),
     title("aug", "August"), title("sep", "September"), title("sept", "September"), title("oct", "October"),
-    title("nov", "November"), title("dec", "December"), title("no", "No."),
+    title("nov", "November"), title("dec", "December"), title("jun", "June"), title("jul", "July"), title("no", "No."),
+    final_name("mon", "Monday"), final_name("tue", "Tuesday"), final_name("tues", "Tuesday"), final_name("wed", "Wednesday"),
+    final_name("thu", "Thursday"), final_name("thur", "Thursday"), final_name("thurs", "Thursday"), final_name("fri", "Friday"),
 ]
 
 priv fn abbreviation_index(word: [u8], next: [u8]) -> Option<u64> {
-    if !ends_with(word, ".") {
+    let precedes_number = next.len() > 0 && is_digit(next[0])
+    let has_period = ends_with(word, ".")
+    if !has_period && !listed(SHORT_WITHOUT_PERIOD, word) && !(precedes_number && listed(SHORT_BEFORE_A_DAY, word)) {
         return .None
     }
-    let short = lowered(word[0..word.len() - 1])
-    if listed("no fig vol pp", short) && !(next.len() > 0 && is_digit(next[0])) {
+    let short = lowered(if has_period { word[0..word.len() - 1] } else { word })
+    if listed("no fig vol pp", short) && !precedes_number {
         return .None
     }
     for i in 0..ABBREVIATIONS.len() {

@@ -546,7 +546,8 @@ priv fn Graph.generator(mut g: Graph, entries: Map<str, kokoro_engine.weights.En
     let coarse_in = g.linear(entries, "gen.noise0", spectrum, Taps { in_shift: -3 * SPECTRUM_WIDTH.to_i32(), rows: g.layout.rows * 20, scale: 20, flags: HAS_BIAS })?
     let coarse_noise = g.snake_block(entries, "gen.noise_res0", coarse_in, mut style)?
     g.drop(coarse_in)
-    let coarse = g.table(256, 20, 0, NARROW)
+    let coarse_rows = round_up(g.layout.rows * 2, BLOCK) * 10
+    let coarse = Table { slot: g.plan.table(coarse_rows, 256 * NARROW), width: 256, scale: 20, extra: 0, item: NARROW }
     g.matmul_into(entries, "gen.up0", softened.slot, coarse.slot, NARROW, Taps {
         first: 1
         out_shift: -5 * 256

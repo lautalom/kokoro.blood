@@ -119,6 +119,10 @@ void kb_read(uint64_t handle, uint64_t offset, float *to, size_t count) {
 int32_t kb_run(uint64_t handle, const Dispatch *list, size_t count, uint8_t *message, size_t capacity) {
     @autoreleasepool {
         KBEngine *e = engine_of(handle);
+        for (size_t i = 0; i < count; i++) {
+            NSUInteger limit = e->pipelines[list[i].pipeline].maxTotalThreadsPerThreadgroup;
+            if ((NSUInteger)list[i].group[0] * list[i].group[1] > limit) return report([NSString stringWithFormat:@"this GPU runs at most %lu threads in a group, too few for kernel %u", (unsigned long)limit, list[i].pipeline], nil, message, capacity);
+        }
         id<MTLCommandBuffer> commands = [e->queue commandBufferWithUnretainedReferences];
         id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
         if (!encoder) return report(@"Metal could not create a command encoder", nil, message, capacity);

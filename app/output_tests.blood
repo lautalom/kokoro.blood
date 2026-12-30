@@ -21,6 +21,24 @@ test "a streamed file ends with the sizes of what was written and nothing older"
     }
 }
 
+test "a file the shell opened is only added to" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/dev")?
+        std.sys.Fs.write("/dev/stdout", b"kept".to_vec())?
+        let out = open_output("/dev/stdout", [])?
+        defer out.close()?
+        assert !out.is_ours_to_rewrite
+    }
+}
+
+test "an input is read whole" {
+    provide { std.sys.MemFs() } {
+        let text: Vec<u8> = Vec.filled(300_000, 7)
+        std.sys.Fs.write("/text.txt", text.clone())?
+        assert read_input("/text.txt")?.bytes.view_of() == text
+    }
+}
+
 test "opening an existing file does not touch its content" {
     provide { std.sys.MemFs() } {
         std.sys.Fs.write("/old.wav", Vec.filled(500, 7))?
@@ -34,7 +52,7 @@ test "the output may not be one of the inputs" {
         std.sys.Fs.write("/text.txt", b"hello".to_vec())?
         std.sys.Fs.write("/weights.bin", b"weights".to_vec())?
         let refused = try {
-            open_output("/text.txt", ["/weights.bin", "/text.txt"])?.close()?
+            open_output("/text.txt", [source_at("/weights.bin")?, read_input("/text.txt")?.source])?.close()?
             ""
         } catch {
             SameFile { path } => path

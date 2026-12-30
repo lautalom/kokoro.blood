@@ -12,9 +12,26 @@ const ADVERBS_INSIDE_VERBS: str = "never ever just already also always not often
 const NOT_PLURAL: str = "is was has does this his its us as yes always perhaps"
 const FORMS_OF_BE: str = "am is are was were be been being get got i'm he's she's it's we're you're they're"
 const BEFORE_LETTER_NAMES: str = "vitamin plan grade type section class letter group point part an the"
+const WORDS_EVEN_IN_CAPITALS: str = "the is be as he in me or oh hi ah add"
+const WORDS_OR_ACRONYMS: str = "it us who"
+const BESIDE_SHOUTED_PRONOUNS: str = "do does did is was will can if not that let has get"
 
 priv fn neighbor(tokens: Vec<Token>, i: u64) -> Vec<u8> {
     if i < tokens.len() && !tokens[i].is_mark { lowered(tokens[i].text) } else { [] }
+}
+
+priv fn is_shouted_verb(tokens: Vec<Token>, i: u64) -> bool {
+    i < tokens.len() && is_upper(tokens[i].text) && listed(BESIDE_SHOUTED_PRONOUNS, neighbor(tokens, i))
+}
+
+priv fn is_acronym(tokens: Vec<Token>, i: u64, word: [u8]) -> bool {
+    if listed("am", word) {
+        return !(i > 0 && listed("i", neighbor(tokens, i - 1)))
+    }
+    if listed(WORDS_OR_ACRONYMS, word) {
+        return !(is_shouted_verb(tokens, i + 1) || (i > 0 && is_shouted_verb(tokens, i - 1)))
+    }
+    !listed(WORDS_EVEN_IN_CAPITALS, word)
 }
 
 priv fn guessed_tag(tokens: Vec<Token>, i: u64, ahead: Ahead) -> Tag {
@@ -30,7 +47,7 @@ priv fn guessed_tag(tokens: Vec<Token>, i: u64, ahead: Ahead) -> Tag {
         return if is_letter_name { .Name } else { .Default }
     }
     if text.len() > 1 && is_upper(text) {
-        return .Name
+        return if is_acronym(tokens, i, word) { .Name } else { .Default }
     }
     if listed("used", word) {
         return if ahead.is_to && !listed(FORMS_OF_BE, previous) { .Past } else { .Default }

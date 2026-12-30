@@ -46,6 +46,36 @@ test "initialisms are spelled" {
     assert said("the USB cat")? == "ðə jˌuˌɛsbˈi kˈæt"
 }
 
+priv fn said_in_capitals(text: str) -> str fails { BadLexicon } {
+    let lexicon = test_lexicon([
+        TestWord { word: "I", sounds: "ˈI" },
+        TestWord { word: "IS", sounds: "ɪz" }, TestWord { word: "IS", sounds: "", tag: .Noun },
+        TestWord { word: "IT", sounds: "ɪt" }, TestWord { word: "IT", sounds: "", tag: .Noun },
+        TestWord { word: "N", sounds: "ˈɛn" }, TestWord { word: "O", sounds: "ˈO" }, TestWord { word: "S", sounds: "ˈɛs" }, TestWord { word: "T", sounds: "tˈi" },
+        TestWord { word: "do", sounds: "dˈu" },
+        TestWord { word: "don't", sounds: "dˈOnt" },
+        TestWord { word: "is", sounds: "ɪz" },
+        TestWord { word: "it", sounds: "ɪt" },
+        TestWord { word: "not", sounds: "nˌɑt" },
+    ])
+    let out: str = ""
+    for utterance in utterances(text, lexicon)? {
+        out.push(spelled_sounds(utterance.tokens))
+    }
+    out
+}
+
+test "everyday words in capitals are stressed and not spelled" {
+    assert said_in_capitals("DO NOT")? == "dˈu nˈɑt"
+    assert said_in_capitals("it IS")? == "ɪt ˈɪz"
+    assert said_in_capitals("I DON'T")? == "ˌI dˈOnt"
+    assert said_in_capitals("DO IT")? == "dˈu ˈɪt"
+}
+
+test "an acronym that looks like a word is still spelled" {
+    assert said_in_capitals("it is IT")? == "ɪt ɪz ˌItˈi"
+}
+
 test "an unknown word is always pronounced with one main stress" (seed: u64, mut t: std.Tape) {
     let lexicon = small_lexicon()
     let word: Vec<u8> = [0]

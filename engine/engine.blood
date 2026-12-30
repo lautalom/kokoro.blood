@@ -22,7 +22,9 @@ const MAX_TOKENS: u64 = 512
 const TOKEN_KINDS: u32 = 178
 const STYLE_ROWS: u64 = 510
 const VOICE_BYTES: u64 = STYLE_ROWS * 256 * 2
-const MODEL_LAYOUT: u32 = 1543144906
+const MODEL_LAYOUT: str = "d90e981d32fb706270ddaf3b7f02823e330aba65345d5937ddb1a4152f99bb76"
+const MOST_FRAMES_PER_TOKEN: u64 = 8
+const MOST_FRAMES: u64 = MAX_TOKENS * MOST_FRAMES_PER_TOKEN
 const DURATION_BINS: u64 = 50
 const TOKEN_ROWS_PER_BATCH: u64 = 2048
 const FRAMES_PER_BATCH: u64 = 600
@@ -109,6 +111,16 @@ priv fn durations_from(logits: [f32], tokens: u64) -> Vec<u32> {
     out
 }
 
+priv fn check_frames(frames: u64) fails { Error } {
+    if frames > MOST_FRAMES { fail .Weights("they stretch one sentence to $frames frames, the most the model needs is $MOST_FRAMES") }
+}
+
+priv fn check_samples(samples: [f32]) fails { Error } {
+    if !std.slice.all(samples, { x => std.f32.is_finite(x) }) {
+        fail .Gpu("it computed samples that are not numbers; --verify-weights tells whether the weights file is damaged")
+    }
+}
+
 priv fn Engine.execute(e: Engine, p: Plan, kept_bytes: u64) needs { kokoro_engine.gpu.Shim } fails { Error } {
     kokoro_engine.gpu.reserve(e.handle, p.top, kept_bytes)?
     for u in p.uploads {
@@ -152,6 +164,7 @@ priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out:
         let d = durations_from(logits, layout.lens[i])
         let total: u64 = 0
         for n in d { total += n.to_u64() }
+        check_frames(total)?
         frames.push(total)
         durations.push(d)
     }
@@ -164,6 +177,7 @@ priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out:
         for i in 0..end - start {
             let first = spoken.layout.starts[i] * SAMPLES_PER_FRAME
             let samples = kokoro_engine.gpu.read(e.handle, spoken.audio.offset + first * 4, frames[start + i] * SAMPLES_PER_FRAME)
+            check_samples(samples)?
             out.push(Speech { samples, durations: durations[start + i].clone() })
         }
         start = end

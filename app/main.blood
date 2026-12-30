@@ -54,7 +54,8 @@ priv fn run(started_at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, kok
         return
     }
     let job = parse(std.os.args())?
-    let text = std.sys.Fs.read_text(job.text)?
+    let Input { bytes, source: text_source } = read_input(job.text)?
+    let text = bytes.to_str()?
     let engine = kokoro_engine.open(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(job.model))?)?
     defer kokoro_engine.Engine.close(move engine)
     if job.verifies_weights {
@@ -66,7 +67,7 @@ priv fn run(started_at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, kok
     if batch.len() == 0 {
         fail NothingToSay {}
     }
-    let out = open_output(job.out, [job.model, job.text])?
+    let out = open_output(job.out, [source_at(job.model)?, text_source])?
     defer out.close()?
     let first = speak(engine, voice, batch, job.is_streamed, if job.is_streamed { .Stream } else { .AtEnd }, out)?
     if job.is_streamed {

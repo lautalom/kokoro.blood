@@ -3,7 +3,7 @@ namespace kokoro
 pub linear struct Output {
     fd: std.os.Fd
     path: str
-    is_file: bool
+    is_ours_to_rewrite: bool
 }
 
 pub struct SameFile { pub path: str }
@@ -12,7 +12,7 @@ priv fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
     a.file_id() is .Some(x) && b.file_id() is .Some(y) && x == y
 }
 
-priv fn open_output(path: str, sources: [str]) -> Output needs { std.sys.Fs } fails { std.sys.IoError, SameFile } {
+priv fn open_output(path: str, sources: [Source]) -> Output needs { std.sys.Fs } fails { std.sys.IoError, SameFile } {
     let fd = try {
         std.sys.Fs.open(path, .WriteOnly)?
     } catch {
@@ -21,19 +21,19 @@ priv fn open_output(path: str, sources: [str]) -> Output needs { std.sys.Fs } fa
     }
     errdefer std.sys.Fs.close_quiet(move fd)
     let stat = std.sys.Fs.stat_fd(fd)?
-    let is_file = stat.kind == .File
-    if is_file {
+    if stat.kind == .File {
         for source in sources {
-            if same_file(stat, std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(source))?) {
-                fail SameFile { path: source.clone() }
+            if same_file(stat, source.stat) {
+                fail SameFile { path: source.path.clone() }
             }
         }
     }
-    Output { fd, path: path.clone(), is_file }
+    let is_opened_by_the_shell = path.starts_with("/dev/")
+    Output { fd, path: path.clone(), is_ours_to_rewrite: stat.kind == .File && !is_opened_by_the_shell }
 }
 
 pub fn Output.start(out: Output, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if out.is_file {
+    if out.is_ours_to_rewrite {
         std.sys.Fs.truncate(out.fd, 0)?
     }
     out.append(bytes)?
@@ -48,12 +48,12 @@ pub fn Output.append(out: Output, bytes: [u8]) needs { std.sys.Fs } fails { std.
 }
 
 pub fn Output.fix_sizes(out: Output, pcm_bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if out.is_file {
+    if out.is_ours_to_rewrite {
         let _ = std.sys.Fs.write_at(out.fd, 0, wav_header(.Some(pcm_bytes)))?
     }
 }
 
 pub fn Output.close(move out: Output) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let Output { fd, path: _, is_file: _ } = move out
+    let Output { fd, path: _, is_ours_to_rewrite: _ } = move out
     std.sys.Fs.close(move fd)?
 }

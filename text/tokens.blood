@@ -248,6 +248,18 @@ priv fn joins_two_prices(text: [u8], dash: u64) -> bool {
     is_digit(text[dash - 1]) && dash + 1 < text.len() && currency_index(text[dash + 1]).is_some()
 }
 
+priv fn is_time(text: [u8]) -> bool {
+    let clock = clock_end(text, 0)
+    let end = if clock > 0 { clock } else { digits_end(text, 0) }
+    end > 0 && end < 6 && (end == text.len() || is_half_of_day(text[end..]))
+}
+
+priv fn joins_two_times(text: [u8], dash: u64) -> bool {
+    let start = text[0..dash]
+    let end = text[dash + 1..]
+    is_time(start) && is_time(end) && !(all_digits(start) && all_digits(end))
+}
+
 priv fn joins_a_range(text: [u8], from: u64, dash: u64) -> bool {
     let start = dash
     while start > from && is_digit(text[start - 1]) {
@@ -291,7 +303,7 @@ priv fn say_number_core(mut speech: Speech, text: [u8], next: [u8]) {
         } else {
             if at == 0 && c == '-' && is_number_next {
                 say(mut speech, "minus")
-            } else if (c == '-' || c == RANGE_DASH) && at > 0 && (joins_a_range(text, 0, at) || joins_two_prices(text, at)) {
+            } else if (c == '-' || c == RANGE_DASH) && at > 0 && (joins_a_range(text, 0, at) || joins_two_prices(text, at) || joins_two_times(text, at)) {
                 say(mut speech, "to")
                 is_head = true
             } else {
@@ -453,6 +465,12 @@ priv fn abbreviation_words(tokens: Vec<Token>, word: [u8], i: u64, next: [u8]) -
 priv fn say_core(mut speech: Speech, text: [u8], next: [u8]) {
     let followed_number = speech.follows_number
     let is_number = has_digit(text) && !is_address(text)
+    let hyphen = std.bytes.find(text, 0, text.len(), "-")
+    if hyphen < text.len() && is_initialism(text[0..hyphen]) {
+        push_word(mut speech, text[0..hyphen], false)
+        say_core(mut speech, text[hyphen + 1..], next)
+        return
+    }
     if is_address(text) {
         say_address(mut speech, text)
     } else if is_number {
@@ -469,7 +487,7 @@ priv fn say_core(mut speech: Speech, text: [u8], next: [u8]) {
     } else if say_roman(mut speech, text) {
         speech.follows_number = false
     } else {
-        if text[0] == '#' && text.len() > 1 {
+        if text[0] == '#' && text.len() > 1 && is_letter(text[1]) {
             say(mut speech, "hashtag")
         }
         say_plain_core(mut speech, text)
