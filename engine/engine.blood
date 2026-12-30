@@ -25,6 +25,9 @@ const VOICE_BYTES: u64 = STYLE_ROWS * 256 * 2
 const MODEL_LAYOUT: str = "d90e981d32fb706270ddaf3b7f02823e330aba65345d5937ddb1a4152f99bb76"
 const MOST_FRAMES_PER_TOKEN: u64 = 8
 const MOST_FRAMES: u64 = MAX_TOKENS * MOST_FRAMES_PER_TOKEN
+pub const SLOWEST: f64 = 0.25
+pub const FASTEST: f64 = 4.0
+pub const SPEEDS: str = "0.25 to 4"
 const DURATION_BINS: u64 = 50
 const TOKEN_ROWS_PER_BATCH: u64 = 2048
 const FRAMES_PER_BATCH: u64 = 500
@@ -80,16 +83,16 @@ pub fn Engine.lexicon(e: Engine) -> [u8] fails { Error } {
     e.map.view_of()[entry.offset..entry.offset + entry.bytes]
 }
 
+pub fn Engine.voices(e: Engine) -> Vec<str> {
+    [key[VOICE_PREFIX.len()..key.len()].clone() for key in e.entries.keys_view() if key.starts_with(VOICE_PREFIX)]
+}
+
 pub fn Engine.voice(e: Engine, name: str) -> Voice fails { Error } {
     if e.entries.lookup("$VOICE_PREFIX$name") is .Some(entry) {
         if entry.dtype != 0 || entry.bytes != VOICE_BYTES { fail .Weights("voice $name has the wrong shape") }
         return Voice { entry }
     }
-    let valid: Vec<str> = []
-    for key in e.entries.keys_view() {
-        if key.starts_with(VOICE_PREFIX) { valid.push(key[VOICE_PREFIX.len()..key.len()].clone()) }
-    }
-    fail .UnknownVoice { name: name.clone(), valid: std.text.join(valid, ", ") }
+    fail .UnknownVoice { name: name.clone(), valid: std.text.join(e.voices(), ", ") }
 }
 
 priv fn check(batch: [Utterance]) fails { Error } {
@@ -103,20 +106,24 @@ priv fn check(batch: [Utterance]) fails { Error } {
     }
 }
 
-priv fn durations_from(logits: [f32], tokens: u64) -> Vec<u32> {
+pub fn is_speed(speed: f64) -> bool {
+    speed >= SLOWEST && speed <= FASTEST
+}
+
+priv fn durations_from(logits: [f32], tokens: u64, speed: f64) -> Vec<u32> {
     let out: Vec<u32> = []
     for i in 0..tokens {
         let sum: f64 = 0.0
         for b in 0..DURATION_BINS {
             sum += 1.0 / (1.0 + (-logits[i * LOGITS_WIDTH + b].to_f64()).exp())
         }
-        out.push(std.num.max(sum.round_ties_even().to_u32(), 1))
+        out.push(std.num.max((sum / speed).round_ties_even().to_u32(), 1))
     }
     out
 }
 
-priv fn check_frames(frames: u64) fails { Error } {
-    if frames > MOST_FRAMES { fail .Weights("they stretch one sentence to $frames frames, the most the model needs is $MOST_FRAMES") }
+priv fn check_frames(frames: u64, speed: f64) fails { Error } {
+    if frames.to_f64() * std.num.min(speed, 1.0) > MOST_FRAMES.to_f64() { fail .Weights("they stretch one sentence to $frames frames, the most the model needs is $MOST_FRAMES") }
 }
 
 priv fn check_samples(samples: [f32]) fails { Error } {
@@ -143,20 +150,21 @@ priv fn end_within(sizes: Vec<u64>, start: u64, limit: u64) -> u64 {
     end
 }
 
-pub fn Engine.synthesize(e: Engine, voice: Voice, batch: [Utterance]) -> Vec<Speech> needs { kokoro_engine.gpu.Shim } fails { Error } {
+pub fn Engine.synthesize(e: Engine, voice: Voice, speed: f64, batch: [Utterance]) -> Vec<Speech> needs { kokoro_engine.gpu.Shim } fails { Error } {
     check(batch)?
+    if !is_speed(speed) { fail .Input("the speed is outside $SPEEDS") }
     let sizes = [u.tokens.len() for u in batch]
     let out: Vec<Speech> = []
     let start: u64 = 0
     while start < batch.len() {
         let end = end_within(sizes, start, TOKEN_ROWS_PER_BATCH)
-        e.speak_group(voice, batch[start..end], mut out)?
+        e.speak_group(voice, speed, batch[start..end], mut out)?
         start = end
     }
     out
 }
 
-priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out: Vec<Speech>) needs { kokoro_engine.gpu.Shim } fails { Error } {
+priv fn Engine.speak_group(e: Engine, voice: Voice, speed: f64, group: [Utterance], mut out: Vec<Speech>) needs { kokoro_engine.gpu.Shim } fails { Error } {
     let file = e.map.view_of()
     let (plan, layout, kept) = plan_durations(e.entries, file, voice.entry, group)?
     e.execute(plan)?
@@ -165,10 +173,10 @@ priv fn Engine.speak_group(e: Engine, voice: Voice, group: [Utterance], mut out:
     for i in 0..group.len() {
         let row_bytes = LOGITS_WIDTH * 4
         let logits = kokoro_engine.gpu.read(e.handle, kept.logits.offset + layout.starts[i] * row_bytes, layout.lens[i] * LOGITS_WIDTH)
-        let d = durations_from(logits, layout.lens[i])
+        let d = durations_from(logits, layout.lens[i], speed)
         let total: u64 = 0
         for n in d { total += n.to_u64() }
-        check_frames(total)?
+        check_frames(total, speed)?
         frames.push(total)
         durations.push(d)
     }

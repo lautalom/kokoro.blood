@@ -43,11 +43,29 @@ test "speech is played or written, not both" {
 }
 
 test "unknown arguments and absent values are refused" {
-    assert refusal(["--speed", "2"]) == "unknown argument --speed"
+    assert refusal(["--pitch", "2"]) == "unknown argument --pitch"
     assert refusal(["text.txt"]) == "unknown argument text.txt"
     assert refusal(["--model"]) == "--model needs a value"
     assert refusal(["--model", "--voice", "v"]) == "--model needs a value"
     assert refusal(["--model", ""]) == "--model needs a value"
+}
+
+test "speed is a number from a quarter to four, and 1 unless given" {
+    assert parse(PLAIN)?.speed == 1.0
+    for (text, speed) in [("0.25", 0.25f64), ("1", 1.0), ("1.5", 1.5), ("4", 4.0), ("4.0", 4.0), (".5", 0.5), ("1.10", 1.1), ("0.7000000000000", 0.7), ("0.30000000000000004", 0.30000000000000004), ("1.2000000000000002", 1.2000000000000002)] {
+        assert parse(["--model", "w", "--voice", "v", "--in", "t", "--play", "--speed", text.clone()])?.speed == speed
+    }
+    for text in ["0.24", "4.01", "0", "-1", "fast", "nan", "inf", "1x", "1.2.3", ".", "1e0", "1,5", "1.00000000000000000001"] {
+        assert refusal(["--speed", text.clone()]) == "--speed takes a number from 0.25 to 4, not $text"
+    }
+    assert refusal(["--speed"]) == "--speed needs a value"
+}
+
+test "listing the voices needs the weights and nothing else" {
+    let job = parse(["--model", "w", "--voices"])?
+    assert job.lists_voices && job.model == "w"
+    assert refusal(["--voices"]) == "--model is missing"
+    assert !parse(PLAIN)?.lists_voices
 }
 
 test "help and version answer only when they stand alone" {

@@ -148,8 +148,29 @@ test "sound that is not numbers and endless sentences are refused" {
     check_samples([0.0, -1.0, 1.0])?
     assert (try check_samples([0.0, std.f32.NAN])).is_err()
     assert (try check_samples([std.f32.INFINITY])).is_err()
-    check_frames(MOST_FRAMES)?
-    assert (try check_frames(MOST_FRAMES + 1)).is_err()
+    for speed in [1.0f64, FASTEST] {
+        check_frames(MOST_FRAMES, speed)?
+        assert (try check_frames(MOST_FRAMES + 1, speed)).is_err()
+    }
+    check_frames(MOST_FRAMES * 4, SLOWEST)?
+    assert (try check_frames(MOST_FRAMES * 4 + 1, SLOWEST)).is_err()
+}
+
+test "speed divides the predicted duration, and every sound keeps a frame" {
+    let sure: f32 = 40.0
+    let logits: Vec<f32> = Vec.filled(LOGITS_WIDTH, -sure)
+    for i in 0..5 { logits[i] = sure }
+    assert durations_from(logits, 1, 1.0)[0] == 5
+    assert durations_from(logits, 1, 0.5)[0] == 10
+    assert durations_from(logits, 1, 2.0)[0] == 2
+    assert durations_from(logits, 1, FASTEST)[0] == 1
+    assert durations_from(logits, 1, SLOWEST)[0] == 20
+}
+
+test "speeds end at a quarter and at four times" {
+    assert is_speed(SLOWEST) && is_speed(1.0) && is_speed(FASTEST)
+    assert !is_speed(0.249) && !is_speed(4.001) && !is_speed(0.0) && !is_speed(-1.0)
+    assert !is_speed(std.f64.NAN) && !is_speed(std.f64.INFINITY)
 }
 
 test "bytes hidden after a tensor's name change the layout" {

@@ -1,0 +1,51 @@
+namespace kokoro_serve
+
+const VOICES: [str; 3] = ["af_alloy", "af_heart", "am_echo"]
+
+priv fn refusal(json: str) -> str {
+    try {
+        let _ = order_from(json, VOICES)?
+        "accepted"
+    } catch {
+        Refusal { status, message, param } => "$status ${param ?? "-"}: $message"
+    }
+}
+
+test "an order without extras is mp3 at the normal speed" {
+    let order = order_from("{\"model\":\"tts-1\",\"input\":\"Hi \\u00e9 \\ud83c\\udf89\",\"voice\":\"af_heart\"}", VOICES)?
+    assert order.text == "Hi é 🎉" && order.voice == "af_heart"
+    assert order.format == .Mp3 && order.speed == 1.0 && !order.ignores_instructions
+}
+
+test "OpenAI's voice names find a voice that exists" {
+    assert order_from("{\"input\":\"x\",\"voice\":\"alloy\"}", VOICES)?.voice == "af_alloy"
+    assert order_from("{\"input\":\"x\",\"voice\":{\"id\":\"echo\"}}", VOICES)?.voice == "am_echo"
+    let unknown = "400 voice: unknown voice nova, choose one of: af_alloy, af_heart, am_echo"
+    assert refusal("{\"input\":\"x\",\"voice\":\"nova\"}") == unknown
+}
+
+test "both ends of the speed range are accepted, and nothing outside it" {
+    for (text, speed) in [("0.25", 0.25f64), ("4", 4.0), ("4.0", 4.0), ("1.2000000000000002", 1.2000000000000002)] {
+        assert order_from("{\"input\":\"x\",\"voice\":\"alloy\",\"speed\":$text}", VOICES)?.speed == speed
+    }
+    for text in ["0.24", "4.01", "0", "-1", "\"1\"", "true", "1e9"] {
+        assert refusal("{\"input\":\"x\",\"voice\":\"alloy\",\"response_format\":\"wav\",\"speed\":$text}") == "400 speed: speed must be a number from 0.25 to 4"
+    }
+}
+
+test "each bad field is named" {
+    assert refusal("{\"input\":\"x\",\"voice\":\"alloy\",\"response_format\":\"opus\",\"speed\":1}") == "400 response_format: response_format opus is not supported, choose one of: mp3, wav, pcm"
+    assert refusal("{\"input\":\"x\",\"voice\":\"alloy\",\"stream_format\":\"sse\"}") == "400 stream_format: stream_format sse is not supported, only audio is"
+    assert refusal("{\"voice\":\"alloy\"}") == "400 input: input is missing or empty"
+    assert refusal("{\"input\":7,\"voice\":\"alloy\"}") == "400 input: input must be a string"
+    assert refusal("{\"input\":\"x\"}") == "400 voice: voice is missing"
+    assert refusal("{\"input\":\"x\",\"voice\":[]}") == "400 voice: voice must be a name, or an object with an id"
+    for json in ["", "[]", "\"x\"", "{", "{\"input\":\"x\",\"voice\":\"alloy\"} more"] {
+        assert refusal(json) == "400 -: the body is not a JSON object"
+    }
+}
+
+test "the log says which voice was used and that instructions were ignored, and never the text" {
+    let order = order_from("{\"input\":\"secret\",\"voice\":\"alloy\",\"response_format\":\"pcm\",\"instructions\":\"whisper\"}", VOICES)?
+    assert order.summary() == "200 af_alloy for alloy pcm, 6 bytes of text, instructions ignored"
+}

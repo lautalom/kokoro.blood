@@ -1,7 +1,8 @@
 namespace kokoro
 
-const VERSION: str = "0.1.0"
-const USAGE: str = "usage: kokoro.blood --model weights.bin --voice NAME --in text.txt (--out out.wav [--stream] | --play) [--bench] [--verify-weights] | --help | --version"
+const VERSION: str = "0.2.0"
+const LONGEST_SPEED: u64 = 19
+const USAGE: str = "usage: kokoro.blood --model weights.bin --voice NAME --in text.txt (--out out.wav [--stream] | --play) [--speed 0.25-4] [--bench] [--verify-weights] | --model weights.bin --voices | --help | --version"
 
 pub struct Usage { pub why: str }
 
@@ -10,6 +11,8 @@ struct Job {
     voice: str
     text: str
     out: str
+    speed: f64
+    lists_voices: bool
     is_streamed: bool
     is_played: bool
     is_bench: bool
@@ -34,8 +37,33 @@ priv fn value_after(args: [str], flag: u64) -> str fails { Usage } {
     args[flag + 1].clone()
 }
 
+priv fn decimal(text: str) -> Option<f64> {
+    let digits: u64 = 0
+    let scale: u64 = 1
+    let has_point = false
+    let has_digit = false
+    for at in 0..std.num.min(text.len(), LONGEST_SPEED + 1) {
+        let c = text.byte(at)
+        if c == 46 && !has_point {
+            has_point = true
+        } else if c >= 48 && c <= 57 && at < LONGEST_SPEED {
+            has_digit = true
+            digits = digits * 10 + (c - 48).to_u64()
+            if has_point { scale *= 10 }
+        } else {
+            return .None
+        }
+    }
+    if has_digit { .Some(digits.to_f64() / scale.to_f64()) } else { .None }
+}
+
+priv fn speed_from(text: str) -> f64 fails { Usage } {
+    if decimal(text) is .Some(speed) && kokoro_engine.is_speed(speed) { return speed }
+    fail Usage { why: "--speed takes a number from ${kokoro_engine.SPEEDS}, not $text" }
+}
+
 priv fn parse(args: [str]) -> Job fails { Usage } {
-    let job = Job { model: "", voice: "", text: "", out: "", is_streamed: false, is_played: false, is_bench: false, verifies_weights: false }
+    let job = Job { model: "", voice: "", text: "", out: "", speed: 1.0, lists_voices: false, is_streamed: false, is_played: false, is_bench: false, verifies_weights: false }
     let at: u64 = 0
     while at < args.len() {
         let takes_value = true
@@ -44,10 +72,12 @@ priv fn parse(args: [str]) -> Job fails { Usage } {
             "--voice" => { job.voice = value_after(args, at)? }
             "--in" => { job.text = value_after(args, at)? }
             "--out" => { job.out = value_after(args, at)? }
+            "--speed" => { job.speed = speed_from(value_after(args, at)?)? }
             _ => { takes_value = false }
         }
         if !takes_value {
             match args[at] {
+                "--voices" => { job.lists_voices = true }
                 "--stream" => { job.is_streamed = true }
                 "--play" => { job.is_played = true }
                 "--bench" => { job.is_bench = true }
@@ -62,6 +92,8 @@ priv fn parse(args: [str]) -> Job fails { Usage } {
     }
     let missing = if job.model.len() == 0 {
         "--model"
+    } else if job.lists_voices {
+        return job
     } else if job.voice.len() == 0 {
         "--voice"
     } else if job.text.len() == 0 {

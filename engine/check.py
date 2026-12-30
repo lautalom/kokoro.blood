@@ -10,9 +10,11 @@ import numpy as np
 
 ENGINE = pathlib.Path(__file__).resolve().parent
 FIXTURES = ["tiny", "short", "sentence", "long"]
+SPEEDS = [0.25, 0.7, 1.5, 4.0]
 VOICE = "af_heart"
 TARGET_CORR = 0.99
 SAME_WEIGHTS_CORR = 0.998
+SAME_WEIGHTS_CORR_AT_ANY_SPEED = 0.99
 INDEX_OFFSET_FIELD = 16
 INDEX_CRC_FIELD = 40
 FIRST_DIM_FIELD = 72
@@ -37,7 +39,7 @@ def numerical_gates(binary, weights, ref, tmp):
     failures = []
     jobs = [*FIXTURES, "mixed"]
     for name in jobs:
-        done = run(binary, weights, VOICE, ref / f"{name}.txt", tmp / name, 1)
+        done = run(binary, weights, VOICE, ref / f"{name}.txt", tmp / name, 1, 1)
         if done.returncode:
             sys.exit(f"{name}: {done.stderr}")
     print("fixture   durations  engine/torch         fp16 torch/torch     engine/fp16 torch    batched-alone")
@@ -62,6 +64,21 @@ def numerical_gates(binary, weights, ref, tmp):
             failures.append(f"{name}: engine is further than {SAME_WEIGHTS_CORR} from PyTorch on the same weights")
         if exact[0] < TARGET_CORR:
             print(f"          below the {TARGET_CORR} target against exact PyTorch")
+    return failures
+
+
+def speed_gates(binary, weights, ref, tmp):
+    failures = []
+    for speed in SPEEDS:
+        run(binary, weights, VOICE, ref / "mixed.txt", tmp / f"mixed@{speed}", 1, speed)
+        for i, name in enumerate(FIXTURES):
+            truth = np.load(ref / f"{name}@{speed}.npz")
+            audio, durations = spoken(tmp / f"mixed@{speed}", i)
+            equal = np.array_equal(durations, truth["durations"].ravel())
+            corr, snr = compare(audio, truth["audio"].ravel()) if equal else (0, 0)
+            print(f"{name:9} at speed {speed:<4}  {'equal' if equal else 'DIFFER':9}  {corr:.6f} {snr:6.2f} dB")
+            if corr < SAME_WEIGHTS_CORR_AT_ANY_SPEED:
+                failures.append(f"{name} at speed {speed}: too far from PyTorch on the same weights")
     return failures
 
 
@@ -112,10 +129,10 @@ def refusal_gates(binary, weights, ref, tmp):
             failures.append(f"{name}: no clear error")
 
     for name, path, command in damaged_files(weights, tmp):
-        args = ["verify", path] if command == "verify" else [path, VOICE, ref / "tiny.txt", "-", 1]
+        args = ["verify", path] if command == "verify" else [path, VOICE, ref / "tiny.txt", "-", 1, 1]
         refused(name, run(binary, *args))
-    refused("missing file", run(binary, tmp / "absent.bin", VOICE, ref / "tiny.txt", "-", 1))
-    refused("unknown voice", run(binary, weights, "nobody", ref / "tiny.txt", "-", 1))
+    refused("missing file", run(binary, tmp / "absent.bin", VOICE, ref / "tiny.txt", "-", 1, 1))
+    refused("unknown voice", run(binary, weights, "nobody", ref / "tiny.txt", "-", 1, 1))
     whole = run(binary, "verify", weights)
     print(f"{'intact file':15} exit {whole.returncode}  {(whole.stdout + whole.stderr).strip()}")
     if whole.returncode:
@@ -133,6 +150,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         failures = numerical_gates(args.binary, args.weights, args.ref, tmp)
+        failures += speed_gates(args.binary, args.weights, args.ref, tmp)
         failures += refusal_gates(args.binary, args.weights, args.ref, tmp)
     print("\n".join(f"FAIL {f}" for f in failures) or "all gates pass")
     sys.exit(bool(failures))

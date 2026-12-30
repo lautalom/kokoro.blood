@@ -1,0 +1,247 @@
+namespace kokoro_serve
+
+const MOST_BODY_BYTES: u64 = 1 << 20
+const MOST_HEADERS: u64 = 64
+const MOST_HEAD_BYTES: u64 = 16_384
+const REQUEST_MS: u64 = 10_000
+const STALLED_CLIENT_MS: u64 = 120_000
+const REST_OF_A_REFUSED_BODY_MS: u64 = 1_000
+const TOO_LARGE: u16 = 413
+const PIECES_AHEAD_OF_THE_CLIENT: u64 = 1024
+
+@derive(std.Json)
+struct Fault {
+    message: str
+    r#type: str
+    param: Option<str>
+    code: Option<str>
+}
+
+@derive(std.Json)
+struct FaultBody { error: Fault }
+
+@derive(std.Json)
+struct NamedVoice {
+    id: str
+    name: str
+}
+
+@derive(std.Json)
+struct VoiceList { voices: Vec<NamedVoice> }
+
+@derive(std.Json)
+struct Model {
+    id: str
+    object: str
+    created: u64
+    owned_by: str
+}
+
+@derive(std.Json)
+struct ModelList {
+    object: str
+    data: Vec<Model>
+}
+
+@derive(Eq)
+enum Route {
+    Speech
+    Voices
+    Models
+}
+
+struct Request {
+    head: http.RequestHead
+    body: Vec<u8>
+    path: str
+}
+
+priv fn refuse(status: u16, message: str) -> Refusal {
+    Refusal { status, message: message.clone(), param: .None }
+}
+
+priv fn deadline(ms: u64) -> u64 needs { std.sys.Clock } {
+    http.read_deadline(std.sys.Clock.now(), ms)
+}
+
+priv fn header_of(rx: [u8], head: http.RequestHead, name: str) -> str {
+    try {
+        let span = http.header(rx, head, name)?
+        http.text(rx, span.off.to_u64(), (span.off + span.len).to_u64())?
+    } catch {
+        std.NotFound {} | std.Malformed { .. } => ""
+    }
+}
+
+priv fn check_origin(rx: [u8], head: http.RequestHead) fails { Refusal } {
+    if header_of(rx, head, "origin").len() > 0 {
+        fail refuse(403, "requests from web pages are not allowed")
+    }
+}
+
+priv fn check_json(rx: [u8], head: http.RequestHead) fails { Refusal } {
+    let kind = header_of(rx, head, "content-type").split(";")[0].trim().lower()
+    if kind != "application/json" {
+        fail refuse(415, "the content type must be application/json")
+    }
+}
+
+priv fn route_for(method: http.Method, path: str) -> Route fails { Refusal } {
+    let (route, takes) = match path {
+        "/v1/audio/speech" => (Route.Speech, http.Method.Post)
+        "/v1/audio/voices" => (Route.Voices, http.Method.Get)
+        "/v1/models" => (Route.Models, http.Method.Get)
+        _ => fail refuse(404, "there is nothing at $path, speech is at /v1/audio/speech")
+    }
+    if method != takes { fail refuse(405, "$path takes ${http.method_name(takes)}") }
+    route
+}
+
+priv fn receive(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> http.WireRequest needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refusal, Gone } {
+    let limits = http.ConnLimits { max_head: MOST_HEAD_BYTES, max_headers: MOST_HEADERS, max_body: MOST_BODY_BYTES }
+    let until = deadline(REQUEST_MS)
+    let scanned: u64 = 0
+    while true {
+        match http.next_request_with_limits(rx, mut scanned, limits) {
+            .Whole { req } => return req
+            .Refused { status, .. } => fail refuse(status, http.reason(status))
+            .More => {}
+        }
+        let got = try { socket.read(mut rx, MOST_HEAD_BYTES * 4, until)? } catch { _ => fail Gone {} }
+        if got == 0 { fail Gone {} }
+    }
+    fail Gone {}
+}
+
+struct Gone {}
+
+priv fn send(mut socket: http.Socket, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Gone } {
+    try { socket.write_all(bytes, deadline(STALLED_CLIENT_MS))? } catch { _ => fail Gone {} }
+}
+
+priv fn let_the_client_finish(mut socket: http.Socket, mut rx: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = deadline(REST_OF_A_REFUSED_BODY_MS)
+    let got: u64 = 1
+    while got > 0 {
+        rx.clear()
+        got = try { socket.read(mut rx, MOST_HEAD_BYTES * 4, until)? } catch { _ => 0 }
+    }
+}
+
+priv fn date() -> [u8; 37] needs { std.sys.Clock } {
+    let cache = http.DateCache.new()
+    cache.now().date
+}
+
+priv fn answer(mut socket: http.Socket, move response: http.Response) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Gone } {
+    let tx = std.bytes.Bytes.new()
+    http.write_response(mut tx, move response, date(), true, .Full)
+    send(mut socket, tx)?
+}
+
+priv fn fault(refusal: Refusal) -> http.Response {
+    let kind = if refusal.status >= 500 { "server_error" } else { "invalid_request_error" }
+    http.Response.json(refusal.status, FaultBody { error: Fault { message: refusal.message.clone(), r#type: kind, param: refusal.param.clone(), code: .None } })
+}
+
+priv fn next_piece(audio: std.sync.Channel<Piece>) -> Piece {
+    try { audio.recv()? } catch { std.sync.ChannelClosed {} => .End }
+}
+
+priv fn stream(mut socket: http.Socket, minor: u8, format: Format, move first: Vec<u8>, audio: std.sync.Channel<Piece>) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Gone } {
+    let tx = std.bytes.Bytes.new()
+    let response = http.begin_response_minor(mut tx, 200, date(), minor)
+    let _ = response.header(mut tx, "Content-Type", format.media_type())
+    let _ = response.header(mut tx, "Connection", "close")
+    let chunks = http.begin_chunks(mut tx, move response)
+    let sound = move first
+    while true {
+        chunks.write(mut tx, sound)
+        try {
+            send(mut socket, tx)?
+        } catch {
+            Gone {} => {
+                chunks.abort()
+                fail Gone {}
+            }
+        }
+        tx.clear()
+        match move next_piece(audio) {
+            .Sound(next) => { sound = move next }
+            .Failed(why) => {
+                chunks.abort()
+                return .Some(move why)
+            }
+            .End => break
+        }
+    }
+    let _ = chunks.finish(mut tx, "")
+    send(mut socket, tx)?
+    .None
+}
+
+priv fn deliver(mut socket: http.Socket, minor: u8, speaker: Speaker, order: Order, turns: std.sync.Semaphore) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Gone } {
+    let audio: std.sync.Channel<Piece> = std.sync.Channel.new(PIECES_AHEAD_OF_THE_CLIENT)
+    defer std.sync.Channel.release(move audio)
+    scope {
+        let speaking = fork {
+            let last = turns.with_permit(1, { => speak(speaker, order, audio) })
+            let _ = audio.send(move last)
+            audio.close()
+        }
+        defer std.tasks.Task.join_ok(move speaking)
+        defer audio.close()
+        match move next_piece(audio) {
+            .Sound(first) => stream(mut socket, minor, order.format, move first, audio)?
+            .Failed(why) => {
+                answer(mut socket, fault(refuse(500, why)))?
+                .Some(move why)
+            }
+            .End => .None
+        }
+    }
+}
+
+priv fn respond(mut socket: http.Socket, rx: [u8], request: http.WireRequest, speaker: Speaker, turns: std.sync.Semaphore) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Refusal, Gone } {
+    check_origin(rx, request.head)?
+    match route_for(request.head.method, http.path(rx, request.head))? {
+        .Voices => {
+            answer(mut socket, http.Response.json(200, VoiceList { voices: [NamedVoice { id: v.clone(), name: v.clone() } for v in speaker.voices] }))?
+            "200"
+        }
+        .Models => {
+            answer(mut socket, http.Response.json(200, ModelList { object: "list", data: [Model { id: "kokoro", object: "model", created: 0, owned_by: "kokoro.blood" }] }))?
+            "200"
+        }
+        .Speech => {
+            check_json(rx, request.head)?
+            let order = order_from(rx[request.body.off.to_u64()..(request.body.off + request.body.len).to_u64()], speaker.voices)?
+            let trouble = deliver(mut socket, request.head.minor, speaker, order, turns)?
+            "${order.summary()}${if trouble is .Some(why) { ", failed: $why" } else { "" }}"
+        }
+    }
+}
+
+priv fn converse(mut socket: http.Socket, speaker: Speaker, turns: std.sync.Semaphore) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Gone } {
+    let rx = std.bytes.Bytes.new()
+    try {
+        let request = receive(mut socket, mut rx)?
+        let outcome = respond(mut socket, rx, request, speaker, turns)?
+        "${http.method_name(request.head.method)} ${http.path(rx, request.head)} $outcome"
+    } catch {
+        Refusal { status, message, param } => {
+            answer(mut socket, fault(Refusal { status, message: message.clone(), param }))?
+            if status == TOO_LARGE { let_the_client_finish(mut socket, mut rx) }
+            "$status $message"
+        }
+        Gone {} => fail Gone {}
+    }
+}
+
+priv fn serve(move fd: std.os.Fd, speaker: Speaker, turns: std.sync.Semaphore) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let started = std.sys.Clock.now()
+    let socket = try { http.Socket.from_fd(move fd)? } catch { std.sys.IoError { .. } => return }
+    let line = try { converse(mut socket, speaker, turns)? } catch { Gone {} => "the client left" }
+    http.Socket.close(move socket)
+    std.sys.Stdio.eprintln("${std.text.escape_term_hazards(line)}, ${(std.sys.Clock.now() - started) / 1_000_000} ms")
+}

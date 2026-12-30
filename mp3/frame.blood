@@ -1,0 +1,225 @@
+namespace kokoro_mp3
+
+const HEADER: [u8; 4] = [0xFF, 0xF3, 0xC4, 0xC4]
+const SIDE_INFO_BYTES: u64 = 9
+const MAIN_BITS: u64 = (FRAME_BYTES - HEADER.len - SIDE_INFO_BYTES) * 8
+const UNIT_GAIN: f64 = 210.0
+const GAINS: u64 = 256
+const ROUNDING_FOR_THE_POWER_LAW: f32 = 0.4054
+const LARGEST_VALUE: f32 = 8206.0
+const ESCAPE: u32 = 15
+const BAND_EDGES: [u64; 23] = [0, 6, 12, 18, 24, 30, 36, 44, 54, 66, 80, 96, 114, 136, 162, 194, 232, 278, 332, 394, 464, 540, 576]
+const LAST_FIRST_REGION: u64 = 15
+const LAST_SECOND_REGION: u64 = 7
+
+struct Layout {
+    pairs_end: u64
+    quads_end: u64
+    first_bands: u64
+    second_bands: u64
+    tables: [u64; 3]
+    quad_table: u64
+    bits: u64
+}
+
+struct Bits {
+    held: u64
+    count: u32
+}
+
+priv fn Bits.put(mut b: Bits, mut out: std.bytes.Bytes, value: u32, width: u32) {
+    b.held = (b.held << width) | value.to_u64()
+    b.count += width
+    while b.count >= 8 {
+        b.count -= 8
+        out.push_byte(((b.held >> b.count) & 0xFF).to_u8())
+    }
+}
+
+priv fn pair_width(table: u64) -> u64 {
+    match table {
+        1 => 2
+        2 | 3 => 3
+        5 | 6 => 4
+        7 | 8 | 9 => 6
+        10 | 11 | 12 => 8
+        _ => 16
+    }
+}
+
+priv fn pair_code(table: u64, x: u32, y: u32) -> u32 {
+    PAIR_CODES[PAIR_CODES_START[table].to_u64() + std.num.min(x, ESCAPE).to_u64() * pair_width(table) + std.num.min(y, ESCAPE).to_u64()]
+}
+
+priv fn code_bits(code: u32) -> u32 {
+    code >> 24
+}
+
+priv fn tables_for(largest: u32) -> Vec<u64> {
+    if largest == 0 { return [0] }
+    if largest == 1 { return [1] }
+    if largest == 2 { return [2, 3] }
+    if largest == 3 { return [5, 6] }
+    if largest <= 5 { return [7, 8, 9] }
+    if largest <= 7 { return [10, 11, 12] }
+    if largest <= 15 { return [13, 15] }
+    let out: Vec<u64> = []
+    for first in [16u64, 24] {
+        for table in first..first + 8 {
+            if largest - ESCAPE < (1u32 << ESCAPE_BITS[table]) {
+                out.push(table)
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn pairs_cost(values: [u32], table: u64) -> u64 {
+    if table == 0 { return 0 }
+    let bits: u64 = 0
+    for i in 0..values.len / 2 {
+        let x = values[2 * i]
+        let y = values[2 * i + 1]
+        bits += code_bits(pair_code(table, x, y)).to_u64()
+        for v in [x, y] {
+            if v > 0 { bits += 1 }
+            if v >= ESCAPE { bits += ESCAPE_BITS[table].to_u64() }
+        }
+    }
+    bits
+}
+
+priv fn cheapest_table(values: [u32]) -> (u64, u64) {
+    let largest: u32 = 0
+    for v in values { largest = std.num.max(largest, v) }
+    let best: u64 = 0
+    let best_bits: u64 = std.u64.MAX
+    for table in tables_for(largest) {
+        let bits = pairs_cost(values, table)
+        if bits < best_bits {
+            best = table
+            best_bits = bits
+        }
+    }
+    (best, best_bits)
+}
+
+priv fn quad_code(table: u64, values: [u32]) -> u32 {
+    let pattern = (values[0] << 3) | (values[1] << 2) | (values[2] << 1) | values[3]
+    if table == 0 { QUAD_CODES[pattern.to_u64()] } else { (4 << 24) | (15 - pattern) }
+}
+
+priv fn bands_up_to(line: u64, from: u64, most: u64) -> u64 {
+    let bands: u64 = 0
+    while bands < most && from + bands + 2 < BAND_EDGES.len && BAND_EDGES[from + bands + 1] < line {
+        bands += 1
+    }
+    bands
+}
+
+priv fn layout_of(values: [u32]) -> Layout {
+    let quads_end = values.len
+    while quads_end >= 2 && values[quads_end - 1] == 0 && values[quads_end - 2] == 0 {
+        quads_end -= 2
+    }
+    let pairs_end = quads_end
+    while pairs_end >= 4 && values[pairs_end - 1] <= 1 && values[pairs_end - 2] <= 1 && values[pairs_end - 3] <= 1 && values[pairs_end - 4] <= 1 {
+        pairs_end -= 4
+    }
+    let bits: u64 = 0
+    let by_table: [u64; 2] = [0, 0]
+    for at in 0..(quads_end - pairs_end) / 4 {
+        let quad = values[pairs_end + 4 * at..pairs_end + 4 * at + 4]
+        for table in 0..2u64 { by_table[table] += code_bits(quad_code(table, quad)).to_u64() }
+        for v in quad { bits += v.to_u64() }
+    }
+    let quad_table: u64 = if by_table[1] < by_table[0] { 1 } else { 0 }
+    bits += by_table[quad_table]
+    let first_bands = bands_up_to(pairs_end / 3, 0, LAST_FIRST_REGION)
+    let second_bands = bands_up_to(pairs_end * 2 / 3, first_bands + 1, LAST_SECOND_REGION)
+    let first_end = std.num.min(BAND_EDGES[first_bands + 1], pairs_end)
+    let second_end = std.num.min(BAND_EDGES[first_bands + second_bands + 2], pairs_end)
+    let (a, a_bits) = cheapest_table(values[0..first_end])
+    let (b, b_bits) = cheapest_table(values[first_end..second_end])
+    let (c, c_bits) = cheapest_table(values[second_end..pairs_end])
+    Layout { pairs_end, quads_end, first_bands, second_bands, tables: [a, b, c], quad_table, bits: bits + a_bits + b_bits + c_bits }
+}
+
+priv fn quantized(loudness: [f32], gain: u64) -> Option<Vec<u32>> {
+    let step = (-0.1875 * (gain.to_f64() - UNIT_GAIN)).exp2().to_f32()
+    let out: Vec<u32> = Vec.with_capacity(loudness.len)
+    for x in loudness {
+        let v = x * step + ROUNDING_FOR_THE_POWER_LAW
+        if v > LARGEST_VALUE { return .None }
+        out.push(v.to_u32())
+    }
+    .Some(out)
+}
+
+priv fn fits(loudness: [f32], gain: u64) -> bool {
+    match quantized(loudness, gain) {
+        .Some(values) => layout_of(values).bits <= MAIN_BITS
+        .None => false
+    }
+}
+
+priv fn finest_gain(loudness: [f32]) -> u64 {
+    let low: u64 = 0
+    let high: u64 = GAINS - 1
+    while low < high {
+        let middle = (low + high) / 2
+        if fits(loudness, middle) { high = middle } else { low = middle + 1 }
+    }
+    low
+}
+
+priv fn put_code(mut b: Bits, mut out: std.bytes.Bytes, code: u32) {
+    b.put(mut out, code & 0xFF_FFFF, code_bits(code))
+}
+
+priv fn write_frame(lines: [f32], mut out: std.bytes.Bytes) {
+    let loudness = [(x.abs() * x.abs().sqrt()).sqrt() for x in lines]
+    let gain = finest_gain(loudness)
+    let values = quantized(loudness, gain) ?? Vec.filled(LINES, 0)
+    let layout = layout_of(values)
+    let start = out.len()
+    out.push_bytes(HEADER)
+    let b = Bits { held: 0, count: 0 }
+    b.put(mut out, 0, 9)
+    b.put(mut out, layout.bits.to_u32(), 12)
+    b.put(mut out, (layout.pairs_end / 2).to_u32(), 9)
+    b.put(mut out, gain.to_u32(), 8)
+    b.put(mut out, 0, 10)
+    for table in layout.tables { b.put(mut out, table.to_u32(), 5) }
+    b.put(mut out, layout.first_bands.to_u32(), 4)
+    b.put(mut out, layout.second_bands.to_u32(), 3)
+    b.put(mut out, 0, 1)
+    b.put(mut out, layout.quad_table.to_u32(), 1)
+    let edges: [u64; 4] = [0, std.num.min(BAND_EDGES[layout.first_bands + 1], layout.pairs_end), std.num.min(BAND_EDGES[layout.first_bands + layout.second_bands + 2], layout.pairs_end), layout.pairs_end]
+    for part in 0..3u64 {
+        let table = layout.tables[part]
+        if table > 0 {
+            for pair in edges[part] / 2..edges[part + 1] / 2 {
+                put_code(mut b, mut out, pair_code(table, values[2 * pair], values[2 * pair + 1]))
+                for at in 2 * pair..2 * pair + 2 {
+                    if values[at] >= ESCAPE { b.put(mut out, values[at] - ESCAPE, ESCAPE_BITS[table]) }
+                    if values[at] > 0 { b.put(mut out, sign_bit(lines[at]), 1) }
+                }
+            }
+        }
+    }
+    for quad in 0..(layout.quads_end - layout.pairs_end) / 4 {
+        let from = layout.pairs_end + 4 * quad
+        put_code(mut b, mut out, quad_code(layout.quad_table, values[from..from + 4]))
+        for at in from..from + 4 {
+            if values[at] > 0 { b.put(mut out, sign_bit(lines[at]), 1) }
+        }
+    }
+    b.put(mut out, 0, (8 - b.count) % 8)
+    while out.len() < start + FRAME_BYTES { out.push_byte(0) }
+}
+
+priv fn sign_bit(x: f32) -> u32 {
+    if x < 0.0 { 1 } else { 0 }
+}

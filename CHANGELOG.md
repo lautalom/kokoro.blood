@@ -4,6 +4,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- `kokoro-serve`, a second program that answers OpenAI's speech API on your own Mac, as MP3, WAV or PCM. `kokoro.blood` itself still has no network access.
+- `--speed`, from 0.25 to 4.
+- `--voices` lists the voices in the weights file.
+
+### Changed
+
+- The exit code is 3 when the text has nothing to say. It was 1.
+
 ## [0.1.0] - 2026-12-30
 
 First version.

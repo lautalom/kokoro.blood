@@ -1,0 +1,4 @@
+Package {
+    name: "kokoro_mp3"
+    caps: []
+}

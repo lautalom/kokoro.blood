@@ -1,0 +1,42 @@
+namespace kokoro_mp3
+
+priv fn tone(samples: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..samples {
+        let bits = ((i.to_f64() * 0.11).sin() * 9000.0).to_i16().to_u16()
+        out.push((bits & 255).to_u8())
+        out.push((bits >> 8).to_u8())
+    }
+    out
+}
+
+priv fn encoded(pcm: [u8], piece: u64) -> Vec<u8> {
+    let encoder = Encoder.new()
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < pcm.len() {
+        let to = std.num.min(at + piece, pcm.len())
+        encoder.push(pcm[at..to], mut out)
+        at = to
+    }
+    encoder.finish(mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "how the samples arrive does not change the file" {
+    let pcm = tone(3000)
+    let whole = encoded(pcm, 6000)
+    for piece in [1u64, 7, 1151, 1152, 1153] { assert encoded(pcm, piece) == whole }
+}
+
+test "every frame has the size its header promises, and the last sample is never cut off" {
+    for samples in [0u64, 1, 95, 96, 575, 576, 577, 3000] {
+        let mp3 = encoded(tone(samples), 512)
+        assert mp3.len() % FRAME_BYTES == 0
+        assert mp3.len() / FRAME_BYTES * LINES >= samples + DELAY_OF_ENCODER_AND_DECODER
+        assert mp3.len() / FRAME_BYTES * LINES < samples + DELAY_OF_ENCODER_AND_DECODER + LINES
+        for at in 0..mp3.len() / FRAME_BYTES {
+            assert mp3[at * FRAME_BYTES] == 0xFF && mp3[at * FRAME_BYTES + 1] == 0xF3
+        }
+    }
+}

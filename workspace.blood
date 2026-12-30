@@ -1,4 +1,9 @@
 Workspace {
-    members: ["engine", "text", "text/dev", "speaker", "app"]
+    members: ["engine", "text", "text/dev", "speaker", "app", "mp3", "serve"]
     toolchain: "0.0.26"
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

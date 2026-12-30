@@ -1,0 +1,159 @@
+namespace kokoro_mp3
+
+pub const SAMPLE_RATE: u64 = 24_000
+pub const BITS_PER_SECOND: u64 = 128_000
+const LINES: u64 = 576
+const BANDS: u64 = 32
+const SLOTS: u64 = 18
+const PCM_BYTES_PER_FRAME: u64 = LINES * 2
+const FRAME_BYTES: u64 = BITS_PER_SECOND / 8 * LINES / SAMPLE_RATE
+const DELAY_OF_ENCODER_AND_DECODER: u64 = 1057
+const TAPS: u64 = 512
+const PROTOTYPE_UNIT: f32 = 65536.0
+const SAMPLE_UNIT: f32 = 32768.0
+const MDCT_UNIT: f32 = 9.0
+const ALIAS: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
+
+pub struct Encoder {
+    pcm: std.bytes.Bytes
+    recent: Vec<f32>
+    earlier: Vec<f32>
+    window: Vec<f32>
+    matrix: Vec<f32>
+    mdct: Vec<f32>
+    alias: Vec<(f32, f32)>
+}
+
+priv fn analysis_window() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..TAPS {
+        let mirrored = PROTOTYPE[std.num.min(i, TAPS - i)].to_f32()
+        let is_flipped = (i / 64) % 2 == 1
+        out.push((if is_flipped { -mirrored } else { mirrored }) / PROTOTYPE_UNIT / BANDS.to_f32())
+    }
+    out
+}
+
+priv fn matrix() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for j in 0..BANDS {
+        for band in 0..BANDS {
+            out.push((((2 * band + 1) * j).to_f64() * std.f64.PI / 64.0).cos().to_f32())
+        }
+    }
+    out
+}
+
+priv fn windowed_mdct() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..2 * SLOTS {
+        let window = (std.f64.PI / 36.0 * (i.to_f64() + 0.5)).sin()
+        for line in 0..SLOTS {
+            let angle = std.f64.PI / 72.0 * ((2 * i + 1 + SLOTS) * (2 * line + 1)).to_f64()
+            out.push((window * angle.cos()).to_f32() / MDCT_UNIT)
+        }
+    }
+    out
+}
+
+pub fn Encoder.new() -> Encoder {
+    Encoder {
+        pcm: std.bytes.Bytes.new(),
+        recent: Vec.filled(TAPS, 0.0),
+        earlier: Vec.filled(LINES, 0.0),
+        window: analysis_window(),
+        matrix: matrix(),
+        mdct: windowed_mdct(),
+        alias: [((1.0 / (1.0 + c * c).sqrt()).to_f32(), (c / (1.0 + c * c).sqrt()).to_f32()) for c in ALIAS],
+    }
+}
+
+pub fn Encoder.push(mut e: Encoder, pcm: [u8], mut out: std.bytes.Bytes) {
+    e.pcm.push_bytes(pcm)
+    let at: u64 = 0
+    while at + PCM_BYTES_PER_FRAME <= e.pcm.len() {
+        let samples = samples_from(e.pcm.view_of()[at..at + PCM_BYTES_PER_FRAME])
+        e.encode(samples, mut out)
+        at += PCM_BYTES_PER_FRAME
+    }
+    if at > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(e.pcm.view_of()[at..e.pcm.len()])
+        e.pcm = rest
+    }
+}
+
+pub fn Encoder.finish(mut e: Encoder, mut out: std.bytes.Bytes) {
+    let left = e.pcm.len() + DELAY_OF_ENCODER_AND_DECODER * 2
+    let silence = (left + PCM_BYTES_PER_FRAME - 1) / PCM_BYTES_PER_FRAME * PCM_BYTES_PER_FRAME - e.pcm.len()
+    let quiet: Vec<u8> = Vec.filled(silence, 0)
+    e.push(quiet, mut out)
+}
+
+priv fn samples_from(pcm: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(LINES)
+    for i in 0..pcm.len() / 2 {
+        let bits = pcm[2 * i].to_u16() | (pcm[2 * i + 1].to_u16() << 8)
+        out.push(bits.to_i16().to_f32() / SAMPLE_UNIT)
+    }
+    out
+}
+
+priv fn Encoder.encode(mut e: Encoder, samples: [f32], mut out: std.bytes.Bytes) {
+    let current = e.subbands(samples)
+    let lines = e.spectrum(current)
+    e.earlier = move current
+    write_frame(lines, mut out)
+}
+
+priv fn Encoder.subbands(mut e: Encoder, samples: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(LINES, 0.0)
+    for slot in 0..SLOTS {
+        for i in 0..TAPS - BANDS {
+            let to = TAPS - 1 - i
+            e.recent[to] = e.recent[to - BANDS]
+        }
+        for i in 0..BANDS {
+            e.recent[BANDS - 1 - i] = samples[slot * BANDS + i]
+        }
+        let partial: [f32; 64] = [0.0; 64]
+        for i in 0..TAPS {
+            partial[i % 64] += e.window[i] * e.recent[i]
+        }
+        let is_odd_slot = slot % 2 == 1
+        for j in 0..BANDS {
+            let folded = if j == 0 { partial[16] } else if j <= 16 { partial[16 + j] + partial[16 - j] } else { partial[16 + j] - partial[80 - j] }
+            for band in 0..BANDS {
+                out[slot * BANDS + band] += folded * e.matrix[j * BANDS + band]
+            }
+        }
+        if is_odd_slot {
+            for band in 0..BANDS / 2 {
+                out[slot * BANDS + 2 * band + 1] = -out[slot * BANDS + 2 * band + 1]
+            }
+        }
+    }
+    out
+}
+
+priv fn Encoder.spectrum(e: Encoder, current: [f32]) -> Vec<f32> {
+    let lines: Vec<f32> = Vec.filled(LINES, 0.0)
+    for band in 0..BANDS {
+        for i in 0..2 * SLOTS {
+            let sample = if i < SLOTS { e.earlier[i * BANDS + band] } else { current[(i - SLOTS) * BANDS + band] }
+            for line in 0..SLOTS {
+                lines[band * SLOTS + line] += sample * e.mdct[i * SLOTS + line]
+            }
+        }
+    }
+    for edge in 1..BANDS {
+        for i in 0..ALIAS.len {
+            let (cs, ca) = e.alias[i]
+            let below = lines[edge * SLOTS - 1 - i]
+            let above = lines[edge * SLOTS + i]
+            lines[edge * SLOTS - 1 - i] = below * cs + above * ca
+            lines[edge * SLOTS + i] = above * cs - below * ca
+        }
+    }
+    lines
+}

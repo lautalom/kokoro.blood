@@ -1,6 +1,6 @@
 # Launch video
 
-57 seconds in Remotion. kokoro.blood speaks every line, `make_audio.py` synthesizes the music, and the race runs at true speed from the medians in `../bench/results.jsonl`.
+57 seconds in Remotion, made for version 0.1.0. kokoro.blood speaks every line, `make_audio.py` synthesizes the music, and the race runs at true speed from the medians in `../bench/results.jsonl`.
 
 Needs Node 24, a build in `../build` and the weights.
 

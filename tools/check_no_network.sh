@@ -28,13 +28,26 @@ report() {
     fi
 }
 
-manifests=$(find "$root" -name package.blood -not -path '*/.*')
-if [ -z "$manifests" ]; then
-    report "packages declare no network or process access" "no package.blood found under $root"
+manifests=
+follow() {
+    local manifest path
+    manifest=$(cd "$1" 2>/dev/null && pwd)/package.blood
+    case $'\n'"$manifests" in *$'\n'"$manifest"$'\n'*) return ;; esac
+    manifests+=$manifest$'\n'
+    for path in $(grep -oE 'path: *"[^"]+"' "$manifest" | cut -d'"' -f2); do
+        follow "$(dirname "$manifest")/$path"
+    done
+}
+follow "$root/app"
+manifests=${manifests%$'\n'}
+missing=$(for m in $manifests; do [ -f "$m" ] || echo "$m is missing"; done)
+if [ -n "$missing" ]; then
+    report "packages declare no network or process access" "$missing"
 else
     without_caps=$(for m in $manifests; do grep -Eq '(^|[^_])caps:' "$m" || echo "$m declares no caps, which allows everything"; done)
-    declared=$(echo "$manifests" | tr '\n' '\0' | xargs -0 grep -nE '\.(Net|Process)([^A-Za-z]|$)')
-    report "$(echo "$manifests" | wc -l | tr -d ' ') packages declare no network or process access" "$without_caps$declared"
+    from_elsewhere=$(grep -nE 'source: *\.' $manifests | grep -vE 'source: *\.Path ')
+    declared=$(grep -nE '\.(Net|Process)([^A-Za-z]|$)' $manifests)
+    report "the $(echo "$manifests" | wc -l | tr -d ' ') packages in kokoro.blood declare no network or process access" "$without_caps$from_elsewhere$declared"
 fi
 
 if ! symbols=$(nm -u "$binary" 2>&1); then
