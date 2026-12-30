@@ -10,7 +10,7 @@ pub enum Error {
 pub fn Error.message(e: Error) -> str {
     match e {
         .Weights(why) => "cannot use the weights: $why"
-        .Gpu(why) => "Metal failed: $why"
+        .Gpu(why) => "the GPU failed: $why"
         .UnknownVoice { name, valid } => "unknown voice $name, choose one of: $valid"
         .Input(why) => "cannot speak this: $why"
     }
@@ -56,7 +56,7 @@ pub fn open(move map: std.ReadMap) -> Engine needs { kokoro_engine.gpu.Shim } fa
     let entries = kokoro_engine.weights.parse(map.view_of())?
     let layout = kokoro_engine.weights.model_layout(map.view_of())
     if layout != MODEL_LAYOUT { fail .Weights("its tensors have layout $layout, this program needs $MODEL_LAYOUT: export the weights again") }
-    let handle = kokoro_engine.gpu.open(map.view_of(), KERNELS)?
+    let handle = kokoro_engine.gpu.open(map.view_of(), kernels())?
     Engine { map: move map, entries, handle }
 }
 
@@ -172,7 +172,7 @@ priv fn Engine.speak_group(e: Engine, voice: Voice, speed: f64, group: [Utteranc
     let frames: Vec<u64> = []
     for i in 0..group.len() {
         let row_bytes = LOGITS_WIDTH * 4
-        let logits = kokoro_engine.gpu.read(e.handle, kept.logits.offset + layout.starts[i] * row_bytes, layout.lens[i] * LOGITS_WIDTH)
+        let logits = kokoro_engine.gpu.read(e.handle, kept.logits.offset + layout.starts[i] * row_bytes, layout.lens[i] * LOGITS_WIDTH)?
         let d = durations_from(logits, layout.lens[i], speed)
         let total: u64 = 0
         for n in d { total += n.to_u64() }
@@ -188,7 +188,7 @@ priv fn Engine.speak_group(e: Engine, voice: Voice, speed: f64, group: [Utteranc
         e.execute(spoken.plan)?
         for i in 0..end - start {
             let first = spoken.layout.starts[i] * SAMPLES_PER_FRAME
-            let samples = kokoro_engine.gpu.read(e.handle, spoken.audio.offset + first * 4, frames[start + i] * SAMPLES_PER_FRAME)
+            let samples = kokoro_engine.gpu.read(e.handle, spoken.audio.offset + first * 4, frames[start + i] * SAMPLES_PER_FRAME)?
             check_samples(samples)?
             out.push(Speech { samples, durations: durations[start + i].clone() })
         }

@@ -8,6 +8,7 @@ Fixed before parallel work starts. A worker that needs to change something here 
 - `export PATH="$HOME/.blood/bin:$PATH"`. Docs: `~/.blood/default/share/skill/SKILL.md`, `blood guide <topic>`.
 - Apple M6, 12 cores, 32 GB, macOS 27.3.1 (26C91), Command Line Tools only.
 - `xcrun metal` is not installed. Shaders ship as source, embedded with C23 `#embed` in the shim and compiled with `newLibraryWithSource`.
+- Linux: AMD Ryzen AI 9 HX 370 with a Radeon 890M, Mesa RADV. `tools/shaders.sh` compiles `kernels.comp` to SPIR-V with `glslc`, and `vulkan.c` includes the result. Releases are built on Ubuntu 24.04.
 - Dev assets (never shipped, outside the repo): `../.kokoro-dev`, next to the checkout
   - `venv-torch/bin/python` (kokoro 0.9.4, misaki 0.9.4, torch, spaCy en_core_web_sm)
   - `venv-onnx/bin/python` (kokoro-onnx 0.7.0)
@@ -32,7 +33,7 @@ Each Blood package stands alone until integration adds the root `workspace.blood
 
 ## Weight container `weights.bin`
 
-Little endian. The file is mapped read-only and wrapped once by `newBufferWithBytesNoCopy`; nothing is copied.
+Little endian. The file is mapped read-only and wrapped once by `newBufferWithBytesNoCopy`; nothing is copied. On Linux it is copied once into GPU memory.
 
 Header, 64 bytes: magic `KOKOROB1` (8 bytes), `u32` version = 1, `u32` entry_count, `u64` index_offset, `u64` index_bytes, `u64` file_bytes, `u32` index_crc32, zero padding.
 
@@ -92,7 +93,7 @@ One JSON object on stderr, after the output is complete. All values are integers
 | `synth_first_ns` | text in hand to last samples, first pass, no warm-up; includes text processing |
 | `synth_repeat_ns` | the same work done again in the same process |
 | `audio_samples` | samples produced by one pass |
-| `arena_bytes` | optional: GPU working memory that macOS leaves out of the process footprint; the harness adds it to the peak footprint |
+| `arena_bytes` | optional: GPU memory that the system leaves out of the process footprint, which is the working memory on macOS and also the weights on Linux; the harness adds it to the peak footprint |
 
 The harness subtracts `report_ns` from the arrival time it sees outside and adds the gap to `ready_ns` and `first_audio_ns`, so exec and dyld time counts. Every system reports both passes; output files come from the first.
 

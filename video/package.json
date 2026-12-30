@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "studio": "remotion studio",
-    "render": "remotion render Launch out/launch.mp4 --gl=angle --crf=16 --audio-bitrate=256k"
+    "render": "remotion render Launch out/kokoro-blood-0.3.0.mp4 --gl=angle --crf=16 --audio-bitrate=256k"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "6.0.2",

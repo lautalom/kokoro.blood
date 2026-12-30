@@ -109,7 +109,8 @@ def heartbeat(track, at, gain):
 def music():
     dry, wet = np.zeros((LENGTH, 2)), np.zeros((LENGTH, 2))
     race_go = SCENE_START["race"] + TIMELINE["race"]["startBeat"]
-    race_done = race_go + TIMELINE["race"]["oursSeconds"] / BEAT
+    race_done = race_go + TIMELINE["race"]["macSeconds"] / BEAT
+    linux_done = race_go + TIMELINE["race"]["linuxSeconds"] / BEAT
     reveal = SCENE_START["size"] + 7
 
     def groove(beat):
@@ -158,7 +159,7 @@ def music():
         add(dry, drip(), cut - 0.02, 0.34)
         add(wet, drip(), cut - 0.02, 0.5)
         add(dry, boom(), cut, 0.42)
-    for beat in (race_done, reveal):
+    for beat in (race_done, linux_done, reveal):
         add(dry, boom(), beat * BEAT, 0.55)
         add(wet, drip(), beat * BEAT, 0.4)
 

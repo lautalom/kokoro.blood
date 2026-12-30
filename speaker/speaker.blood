@@ -1,6 +1,18 @@
 namespace kokoro_speaker
 
+const ALSA_IS_MISSING: i32 = 1
+
 pub struct NoSound { pub code: i32 }
+
+pub fn why_silent(code: i32) -> str {
+    if !std.os.linux() {
+        "the sound output failed with macOS error $code"
+    } else if code == ALSA_IS_MISSING {
+        "the sound output needs ALSA's library, libasound.so.2, which is not installed"
+    } else {
+        "the sound output failed with ALSA error $code"
+    }
+}
 
 pub extern service Device {
     fn open(mut handle: u64) -> i32 = "ks_open"

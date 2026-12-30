@@ -24,7 +24,7 @@ pub extern service Shim {
     fn reserve(handle: u64, bytes: u64, mut message: [u8]) -> i32 = "kb_reserve"
     fn arena_bytes(handle: u64) -> u64 = "kb_arena_bytes"
     fn write(handle: u64, offset: u64, from: [u32]) = "kb_write"
-    fn read(handle: u64, offset: u64, mut to: [f32]) = "kb_read"
+    fn read(handle: u64, offset: u64, mut to: [f32], mut message: [u8]) -> i32 = "kb_read"
     fn run(handle: u64, list: [Dispatch], mut message: [u8]) -> i32 = "kb_run"
     fn close(handle: u64) = "kb_close"
 }
@@ -57,9 +57,10 @@ pub fn write(handle: u64, offset: u64, words: [u32]) needs { Shim } {
     Shim.write(handle, offset, words)
 }
 
-pub fn read(handle: u64, offset: u64, count: u64) -> Vec<f32> needs { Shim } {
+pub fn read(handle: u64, offset: u64, count: u64) -> Vec<f32> needs { Shim } fails { kokoro_engine.Error } {
+    let message = message_buffer()
     let out: Vec<f32> = Vec.filled(count, 0.0)
-    Shim.read(handle, offset, mut out)
+    checked(Shim.read(handle, offset, mut out, mut message), message)?
     out
 }
 

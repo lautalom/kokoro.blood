@@ -84,7 +84,8 @@ def samples(pcm):
 
 def snr_db(folder, mp3, pcm):
     (folder / "sound.mp3").write_bytes(mp3)
-    subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16", folder / "sound.mp3", folder / "sound.wav"], check=True)
+    decoder = ["mpg123", "-q", "-w", "sound.wav", "sound.mp3"] if sys.platform == "linux" else ["afconvert", "-f", "WAVE", "-d", "LEI16", "sound.mp3", "sound.wav"]
+    subprocess.run(decoder, cwd=folder, check=True)
     decoded = (folder / "sound.wav").read_bytes()
     decoded = samples(decoded[decoded.index(b"data") + 8:])
     source = samples(pcm)

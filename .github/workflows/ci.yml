@@ -23,7 +23,7 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
     steps:
-      - name: Decide whether the Mac job is needed
+      - name: Decide whether the code jobs are needed
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,10 +75,52 @@ jobs:
           python3 -m pip install --disable-pip-version-check --quiet numpy==2.6.0 soundfile==0.14.0
           python3 -m unittest test_bench
 
+  linux:
+    name: linux
+    needs: [scope]
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install the shader compiler, a software Vulkan driver, its validator and an MP3 decoder
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends glslc libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers mpg123
+
+      - name: Install Blood 0.0.26
+        uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d
+
+      - name: Check, test and build
+        run: |
+          tools/shaders.sh
+          blood check
+          blood test
+          tools/build.sh
+          build/kokoro.blood --version
+          build/kokoro-serve --version
+          python3 serve/check.py build/kokoro-serve
+
+      - name: Speak, with all network access denied
+        run: |
+          curl -fsSLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin
+          sha256sum -c tools/weights.sha256
+          KOKORO_WEIGHTS=$PWD/weights.bin tools/check_no_network.sh build/kokoro.blood
+
+      - name: Speak with the Vulkan validator watching
+        run: |
+          echo "The night train leaves at nine." >text.txt
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation build/kokoro.blood --model weights.bin --voice af_heart --in text.txt --out speech.wav 2>&1 | tee vulkan.log
+          if grep -qE 'VUID-|SYNC-' vulkan.log; then exit 1; fi
+
   ci-pass:
     name: ci-pass
     if: always()
-    needs: [scope, mac]
+    needs: [scope, mac, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -87,7 +129,8 @@ jobs:
           SCOPE: ${{ needs.scope.result }}
           CODE: ${{ needs.scope.outputs.code }}
           MAC: ${{ needs.mac.result }}
+          LINUX: ${{ needs.linux.result }}
         run: |
-          echo "scope=$SCOPE code=$CODE mac=$MAC"
+          echo "scope=$SCOPE code=$CODE mac=$MAC linux=$LINUX"
           [[ "$SCOPE" == success ]]
-          [[ "$CODE/$MAC" == true/success || "$CODE/$MAC" == false/skipped ]]
+          [[ "$CODE/$MAC/$LINUX" == true/success/success || "$CODE/$MAC/$LINUX" == false/skipped/skipped ]]

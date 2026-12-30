@@ -5,27 +5,35 @@ const GUARD_BYTES_FOR_TAPS_BEFORE_ROW_ZERO: u64 = 16384
 const TILE_ROWS: u64 = 32
 const TAIL_ROWS: u64 = 32
 
-pub const KERNELS: str = "matmul_wide matmul_wide_64 matmul_half matmul_half_64 measure_wide measure_half activate_wide activate_half place_wide place_half depthwise_wide depthwise_half split merge_moments halve_rate layer_norm attention lstm embed curve phase_turns harmonic_source spectrum inverse_spectrum mean_of_three leaky reflect_join"
+const KERNELS_EVERYWHERE: str = "matmul_wide matmul_wide_64 matmul_half matmul_half_64 measure_wide measure_half activate_wide activate_half place_wide place_half depthwise_wide depthwise_half merge_moments halve_rate layer_norm attention lstm embed curve phase_turns harmonic_source spectrum inverse_spectrum mean_of_three leaky reflect_join"
 pub const MATMUL: u32 = 0
 pub const MEASURE: u32 = 4
 pub const ACTIVATE: u32 = 6
 pub const PLACE: u32 = 8
 pub const DEPTHWISE: u32 = 10
-pub const SPLIT: u32 = 12
-pub const MERGE_MOMENTS: u32 = 13
-pub const HALVE_RATE: u32 = 14
-pub const LAYER_NORM: u32 = 15
-pub const ATTENTION: u32 = 16
-pub const LSTM: u32 = 17
-pub const EMBED: u32 = 18
-pub const CURVE: u32 = 19
-pub const PHASE_TURNS: u32 = 20
-pub const HARMONIC_SOURCE: u32 = 21
-pub const SPECTRUM: u32 = 22
-pub const INVERSE_SPECTRUM: u32 = 23
-pub const MEAN_OF_THREE: u32 = 24
-pub const LEAKY: u32 = 25
-pub const REFLECT_JOIN: u32 = 26
+pub const MERGE_MOMENTS: u32 = 12
+pub const HALVE_RATE: u32 = 13
+pub const LAYER_NORM: u32 = 14
+pub const ATTENTION: u32 = 15
+pub const LSTM: u32 = 16
+pub const EMBED: u32 = 17
+pub const CURVE: u32 = 18
+pub const PHASE_TURNS: u32 = 19
+pub const HARMONIC_SOURCE: u32 = 20
+pub const SPECTRUM: u32 = 21
+pub const INVERSE_SPECTRUM: u32 = 22
+pub const MEAN_OF_THREE: u32 = 23
+pub const LEAKY: u32 = 24
+pub const REFLECT_JOIN: u32 = 25
+pub const SPLIT: u32 = 26
+
+pub fn matrices_take_only_halves() -> bool {
+    !std.os.linux()
+}
+
+pub fn kernels() -> str {
+    if matrices_take_only_halves() { "$KERNELS_EVERYWHERE split" } else { KERNELS_EVERYWHERE }
+}
 
 @derive(Copy)
 pub struct Slot {

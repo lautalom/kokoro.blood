@@ -24,7 +24,7 @@ export const VoiceScene: React.FC = () => {
         {frame < claim.from - 6 ? (
           <Words text={listen.show} from={listen.from} frames={listen.frames} size={120} color={CREAM} align="center" />
         ) : (
-          <Words text={claim.show} from={claim.from} frames={claim.frames * 0.86} size={96} color={CREAM} accent={{ "487": HOT, kilobyte: HOT }} align="center" />
+          <Words text={claim.show} from={claim.from} frames={claim.frames * 0.86} size={96} color={CREAM} accent={{ "503": HOT, kilobyte: HOT }} align="center" />
         )}
       </div>
     </Splash>
@@ -38,7 +38,7 @@ export const TitleScene: React.FC = () => {
   return (
     <Splash background={BACKGROUND.title}>
       <div style={{ position: "absolute", right: -40, top: -190, fontFamily: MINCHO, fontWeight: 800, fontSize: 1220, lineHeight: 1.2, color: CRIMSON, opacity: 0.09 * ramp(frame, 10, 50), transform: `translateY(${interpolate(frame, [0, 324], [30, -30])}px)` }}>心</div>
-      <Header left="Kokoro-82M" right="v0.1.0" color={INK} />
+      <Header left="Kokoro-82M" right="v0.3.0" color={INK} />
       <div style={{ position: "absolute", left: 96, top: 270, display: "flex", alignItems: "flex-end", gap: 40 }}>
         <div style={{ transform: `translateY(${(1 - pop(frame, 14, 11)) * -500}px)` }}>
           <Drop height={212} fill={CRIMSON} line={CREAM} drawn={ramp(frame, 40, 40)} beat={pulse(frame)} />
@@ -60,7 +60,7 @@ export const TitleScene: React.FC = () => {
 };
 
 const PYTORCH_MB = 826.9;
-const OURS_MB = 0.487;
+const OURS_MB = 0.503;
 const SQUARE = 832;
 const OURS_SQUARE = SQUARE * Math.sqrt(OURS_MB / PYTORCH_MB);
 const PACKAGE_ROWS: [string, number][][] = [
@@ -113,11 +113,11 @@ export const SizeScene: React.FC = () => {
       </div>
       <div style={{ position: "absolute", left: 1010, top: 540, whiteSpace: "nowrap" }}>
         <Words text="kokoro.blood" from={ours.from - 6} size={76} color={BLUSH} weight={700} />
-        <Words text="0.49 MB" from={ours.from + 2} size={204} color={CREAM} leading={1} />
+        <Words text="0.50 MB" from={ours.from + 2} size={204} color={CREAM} leading={1} />
       </div>
       <div style={{ position: "absolute", left: 1016, top: 866, display: "flex", alignItems: "center", gap: 26, opacity: ramp(frame, ours.from - 8, 4) }}>
         <div style={{ width: OURS_SQUARE, height: OURS_SQUARE, background: CREAM, transform: `translateY(${(1 - land) * -900}px)`, boxShadow: `0 0 0 ${10 * pulse(frame)}px rgba(250,241,223,.25)` }} />
-        <Label color={CREAM} size={32} style={{ opacity: ramp(frame, ours.from + 14, 20) }}>the same scale</Label>
+        <Label color={CREAM} size={32} style={{ opacity: ramp(frame, ours.from + 14, 20) }}>the same scale. On Linux, 0.79 MB.</Label>
       </div>
       <Footnote>Install size, by area. The model weights are a separate download for both.</Footnote>
     </Splash>
@@ -126,78 +126,82 @@ export const SizeScene: React.FC = () => {
 
 const COMMAND = "kokoro.blood --model weights.bin --voice af_heart --in chapter.txt --out chapter.wav --stream";
 const ENTER = 2.25 * BEAT;
-const FIRST_AUDIO: [string, number][] = [["kokoro.blood", 52], ["ONNX, CPU", 1293], ["PyTorch, CPU", 3012]];
+const FIRST_AUDIO: [string, number][] = [["kokoro.blood, Linux", 87], ["kokoro.blood, Mac", 104], ["ONNX, CPU", 1293], ["PyTorch, CPU", 3012]];
 const AXIS_MS = 3300;
+const FIRST_WORD_ON_THE_MAC = ENTER + (104 / 1000) * FPS;
 
 export const FirstAudioScene: React.FC = () => {
   const frame = useCurrentFrame();
   const film = useFilmFrame("first");
   const typed = COMMAND.slice(0, Math.floor(interpolate(frame, [16, ENTER - 8], [0, COMMAND.length], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })));
   const elapsedMs = Math.max(0, ((frame - ENTER) / FPS) * 1000);
-  const slam = pop(frame, ENTER + 4, 11);
+  const slam = pop(frame, FIRST_WORD_ON_THE_MAC, 11);
   return (
     <Splash background={BACKGROUND.first}>
       <Header left="launch to first audio" right="true speed" color={CREAM} />
       <Label color={CREAM} size={29} style={{ position: "absolute", left: 96, top: 142 }}>
         <span style={{ color: HOT }}>$ </span>{typed}<span style={{ background: CREAM, opacity: frame % 30 < 16 && frame < ENTER ? 1 : 0 }}> </span>
       </Label>
-      <div style={{ position: "absolute", left: 80, top: 218, display: "flex", alignItems: "center", gap: 64, opacity: frame >= ENTER + 4 ? 1 : 0 }}>
-        <div style={{ fontFamily: DISPLAY, fontWeight: 800, fontSize: 380, letterSpacing: "-0.06em", lineHeight: 0.95, color: HOT, transform: `scale(${0.7 + 0.3 * slam})`, transformOrigin: "0 60%", whiteSpace: "nowrap" }}>52 ms</div>
+      <div style={{ position: "absolute", left: 80, top: 218, display: "flex", alignItems: "center", gap: 64, opacity: frame >= FIRST_WORD_ON_THE_MAC ? 1 : 0 }}>
+        <div style={{ fontFamily: DISPLAY, fontWeight: 800, fontSize: 380, letterSpacing: "-0.06em", lineHeight: 0.95, color: HOT, transform: `scale(${0.7 + 0.3 * slam})`, transformOrigin: "0 60%", whiteSpace: "nowrap" }}>0.1 s</div>
         <Wave filmFrame={film} width={620} height={300} bars={36} color={CREAM} gain={1} />
       </div>
-      <div style={{ position: "absolute", left: 96, right: 96, top: 640, display: "flex", flexDirection: "column", gap: 26 }}>
+      <div style={{ position: "absolute", left: 96, right: 96, top: 634, display: "flex", flexDirection: "column", gap: 14 }}>
         {FIRST_AUDIO.map(([name, ms], i) => {
           const waiting = elapsedMs < ms;
-          const color = i === 0 ? HOT : CREAM;
+          const color = i < 2 ? HOT : CREAM;
           return (
-            <div key={name} style={{ display: "flex", alignItems: "center", height: 74, opacity: ramp(frame, 20 + i * 5, 20) }}>
-              <Label color={color} size={34} style={{ width: 300 }}>{name}</Label>
-              <div style={{ width: Math.max(4, (Math.min(elapsedMs, ms) / AXIS_MS) * 1180), height: 58, background: color, opacity: waiting ? 0.55 : 1, borderRadius: 6 }} />
+            <div key={name} style={{ display: "flex", alignItems: "center", height: 66, opacity: ramp(frame, 20 + i * 5, 20) }}>
+              <Label color={color} size={34} style={{ width: 430 }}>{name}</Label>
+              <div style={{ width: Math.max(4, (Math.min(elapsedMs, ms) / AXIS_MS) * 1080), height: 50, background: color, opacity: waiting ? 0.55 : 1, borderRadius: 6 }} />
               <Label color={color} size={38} style={{ marginLeft: 22, opacity: elapsedMs > 0 ? 1 : 0 }}>{Math.round(Math.min(elapsedMs, ms)).toLocaleString("en-US")} ms</Label>
             </div>
           );
         })}
       </div>
-      <Footnote>Medians, five-minute chapter, Apple M6. The very first launch takes 0.32 s.</Footnote>
+      <Footnote>Medians. Linux on a Radeon 890M, the rest on an Apple M6. The first launch ever takes up to 0.3 s.</Footnote>
     </Splash>
   );
 };
 
-const RACERS: [string, number][] = [["kokoro.blood", 1.35], ["PyTorch, GPU", 12.11], ["PyTorch, CPU", 24.11], ["ONNX, CPU", 36.22], ["ONNX, CoreML", 37.46]];
+const RACERS: [string, number][] = [["kokoro.blood, Mac", RACE.macSeconds], ["kokoro.blood, Linux", RACE.linuxSeconds], ["PyTorch, GPU", 12.11], ["PyTorch, CPU", 24.11], ["ONNX, CPU", 36.22]];
 
 export const RaceScene: React.FC = () => {
   const frame = useCurrentFrame();
-  const [title, , done, others] = linesOf("race");
+  const [title, , done, linux, linuxDone, others] = linesOf("race");
   const go = RACE.startBeat * BEAT;
-  const forward = 13.25 * BEAT;
+  const forward = 18 * BEAT;
+  const crossedAt = (seconds: number) => go + seconds * FPS;
   const raced = Math.max(0, (Math.min(frame, forward) - go) / FPS);
   const skipped = ramp(frame, forward, 60, ease);
   const clock = raced + skipped * (38 - raced);
   const axis = interpolate(skipped, [0, 1], [7.4, 45]);
-  const finished = frame >= go + RACERS[0][1] * FPS;
-  const verdict = 15 * BEAT;
+  const finished = frame >= crossedAt(RACE.macSeconds);
+  const verdict = 19.75 * BEAT;
   return (
     <Splash background={BACKGROUND.race}>
       <Header left="launch to last word" right={frame < forward ? "real time" : "fast-forward"} color={INK} />
       <div style={{ position: "absolute", left: 92, top: 122, right: 92, height: 150, display: "flex", justifyContent: "space-between", alignItems: "center", whiteSpace: "nowrap" }}>
-        {frame < done.from - 4 ? <Words text={title.show} from={title.from} frames={title.frames * 0.85} size={86} color={INK} /> : frame < others.from - 4 ? <Words text={done.show} from={done.from - 4} size={150} color={CRIMSON} /> : frame < verdict ? <Words text={others.show} from={others.from} frames={others.frames * 0.8} size={96} color={INK} /> : <Words text="280 seconds of speech in 1.35." from={verdict} frames={36} size={112} color={INK} accent={{ "1.35.": CRIMSON }} />}
+        {frame < done.from - 4 ? <Words text={title.show} from={title.from} frames={title.frames * 0.85} size={86} color={INK} /> : frame < linux.from - 4 ? <Words text={done.show} from={done.from - 4} size={150} color={CRIMSON} /> : frame < linuxDone.from - 4 ? <Words text={linux.show} from={linux.from} frames={linux.frames * 0.8} size={96} color={INK} accent={{ "Linux.": CRIMSON }} /> : frame < others.from - 4 ? <Words text={linuxDone.show} from={linuxDone.from - 4} size={150} color={CRIMSON} /> : frame < verdict ? <Words text={others.show} from={others.from} frames={others.frames * 0.8} size={96} color={INK} /> : <Words text={`280 seconds of speech in ${RACE.macSeconds}.`} from={verdict} frames={36} size={112} color={INK} accent={{ [`${RACE.macSeconds}.`]: CRIMSON }} />}
         <div style={{ fontFamily: MONO, fontWeight: 700, fontSize: 84, color: finished && frame < forward ? CRIMSON : INK, opacity: ramp(frame, go - 10, 10) * (1 - ramp(frame, verdict - 8, 8)) }}>{clock.toFixed(1)} s</div>
       </div>
       <div style={{ position: "absolute", left: 96, top: 316, display: "flex", flexDirection: "column", gap: 20 }}>
         {RACERS.map(([name, seconds], i) => {
           const at = Math.min(clock, seconds);
           const crossed = clock >= seconds;
-          const color = i === 0 ? CRIMSON : INK;
+          const isOurs = i < 2;
+          const color = isOurs ? CRIMSON : INK;
+          const splash = crossedAt(seconds);
           return (
             <div key={name} style={{ display: "flex", alignItems: "center", height: 112, transform: `translateX(${(1 - pop(frame, 24 + i * 6, 16)) * -700}px)` }}>
-              <Label color={color} size={36} style={{ width: 310 }}>{name}</Label>
-              <div style={{ width: Math.max(8, (at / axis) * 1400), height: 88, borderRadius: 8, background: color, opacity: crossed || i === 0 ? 1 : 0.82, boxShadow: i === 0 && crossed ? `0 0 0 ${interpolate(frame, [go + 82, go + 110], [22, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })}px rgba(190,17,48,.25)` : undefined }} />
+              <Label color={color} size={36} style={{ width: 440 }}>{name}</Label>
+              <div style={{ width: Math.max(8, (at / axis) * 1270), height: 88, borderRadius: 8, background: color, opacity: crossed || isOurs ? 1 : 0.82, boxShadow: isOurs && crossed ? `0 0 0 ${interpolate(frame, [splash, splash + 28], [22, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })}px rgba(190,17,48,.25)` : undefined }} />
               <Label color={color} size={42} style={{ marginLeft: 22, opacity: crossed ? 1 : 0 }}>{seconds.toFixed(seconds < 10 ? 2 : 1)} s</Label>
             </div>
           );
         })}
       </div>
-      <Footnote color={INK}>Same chapter, same Apple M6, medians of 3 runs. Baselines use their standard FP32 weights.</Footnote>
+      <Footnote color={INK}>Same chapter. Medians. Linux on a Radeon 890M, the rest on an Apple M6. Baselines use FP32 weights.</Footnote>
     </Splash>
   );
 };
@@ -243,7 +247,7 @@ export const NetworkScene: React.FC = () => {
           </Label>
         </div>
       </Card>
-      <Footnote>The one native file is checked too: no socket, DNS, TLS or URL symbols in the binary.</Footnote>
+      <Footnote>The finished binary is checked too: no socket, DNS, TLS or URL symbols. The server is a separate program.</Footnote>
     </Splash>
   );
 };
@@ -303,7 +307,7 @@ export const EndScene: React.FC = () => {
           ))}
         </div>
         <Label color={CREAM} size={44} style={{ marginTop: 44, opacity: ramp(frame, card + 44, 24) }}>github.com/lautalom/kokoro.blood</Label>
-        <Label color={BLUSH} size={30} style={{ marginTop: 40, opacity: 0.85 * ramp(frame, card + 72, 24) }}>Every word in this video was spoken by it.</Label>
+        <Label color={BLUSH} size={30} style={{ marginTop: 40, opacity: 0.85 * ramp(frame, card + 72, 24) }}>Mac and Linux. Every word in this video was spoken by it.</Label>
       </div>
       <AbsoluteFill style={{ background: INK, opacity: ramp(frame, total - 30, 28) }} />
     </Splash>

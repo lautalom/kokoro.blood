@@ -1,6 +1,6 @@
 namespace kokoro_serve
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 const USAGE: str = "usage: kokoro-serve --model weights.bin [--port 8880] [--host 127.0.0.1] | --help | --version"
 
 pub struct Usage { pub why: str }

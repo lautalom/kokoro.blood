@@ -8,5 +8,9 @@ Package {
             c_flags: ["-fobjc-arc", "-O2"]
             frameworks: ["Metal", "Foundation"]
         }
+        linux: Link {
+            c_sources: ["vulkan.c"]
+            c_flags: ["-O2"]
+        }
     }
 }

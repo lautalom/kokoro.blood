@@ -60,7 +60,7 @@ def render(records, systems):
     loads = [record["load_average"] for system in shown for record in runs_of(system)]
     parts = [
         f"{host['chip']} ({host['model']}), {host['cores']} cores, {host['memory_bytes'] / 2**30:.0f} GB, "
-        f"macOS {host['macos']} ({host['build']}). "
+        f"{host.get('os') or 'macOS {macos} ({build})'.format(**host)}. "
         f"One-minute load average before each run: {min(loads):.1f}–{max(loads):.1f}.",
         "Each cell is the median, with the lowest and highest run in brackets. MB is 10^6 bytes.",
         f"```\n{DEFINITIONS}\n```",
