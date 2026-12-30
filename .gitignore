@@ -8,3 +8,4 @@ __pycache__/
 node_modules/
 /video/out/
 /video/public/generated/
+/video/src/generated.json

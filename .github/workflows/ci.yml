@@ -71,7 +71,7 @@ jobs:
       - name: Test the benchmark harness
         working-directory: bench
         run: |
-          python3 -m pip install --disable-pip-version-check --quiet numpy==2.6.0
+          python3 -m pip install --disable-pip-version-check --quiet numpy==2.6.0 soundfile==0.14.0
           python3 -m unittest test_bench
 
   ci-pass:
