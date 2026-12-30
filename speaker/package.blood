@@ -1,0 +1,12 @@
+Package {
+    name: "kokoro_speaker"
+    caps: []
+    ffi: Ffi {
+        symbols: ["ks_*"]
+        macos: Link {
+            c_sources: ["shim.c"]
+            c_flags: ["-O2"]
+            frameworks: ["AudioToolbox"]
+        }
+    }
+}

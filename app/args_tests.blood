@@ -24,7 +24,7 @@ test "switches can stand anywhere" {
 }
 
 test "each missing flag is named" {
-    for i in 0..4 {
+    for i in 0..3 {
         let args: Vec<str> = []
         for k in 0..PLAIN.len() {
             if k / 2 != i {
@@ -34,6 +34,12 @@ test "each missing flag is named" {
         assert refusal(args) == "${PLAIN[2 * i]} is missing"
     }
     assert refusal(PLAIN[0..0]) == "--model is missing"
+    assert refusal(PLAIN[0..6]) == "--out or --play is missing"
+}
+
+test "speech is played or written, not both" {
+    assert parse(["--model", "w", "--voice", "v", "--in", "t", "--play"])?.is_played
+    assert refusal(["--model", "w", "--voice", "v", "--in", "t", "--play", "--out", "o"]).starts_with("--play and --out")
 }
 
 test "unknown arguments and absent values are refused" {

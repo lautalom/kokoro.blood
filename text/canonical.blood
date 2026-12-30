@@ -11,7 +11,7 @@ const YEN: u8 = 11
 const RUPEE: u8 = 12
 const PARAGRAPH: u8 = '\n'
 const MOST_LIST_DIGITS: u64 = 2
-const LONGEST_LINK_TARGET: u64 = 2048
+const LONGEST_ADDRESS: u64 = 2048
 
 const ACCENTED: str = "ÀÁÂÃÄÅĀĂĄàáâãäåāăąÇĆĈĊČçćĉċčĎĐďđÈÉÊËĒĔĖĘĚèéêëēĕėęěĜĞĠĢĝğġģĤĦĥħÌÍÎÏĨĪĬĮİìíîïĩīĭįıĴĵĶķĹĻĽĿŁĺļľŀłÑŃŅŇñńņňÒÓÔÕÖØŌŎŐòóôõöøōŏőŔŖŘŕŗřŚŜŞŠșśŝşšȘŢŤŦțţťŧȚÙÚÛÜŨŪŬŮŰŲùúûüũūŭůűųŴŵÝŶŸýÿŷŹŻŽźżž"
 const UNACCENTED: [u8; 178] = b"AAAAAAAAAaaaaaaaaaCCCCCcccccDDddEEEEEEEEEeeeeeeeeeGGGGggggHHhhIIIIIIIIIiiiiiiiiiJjKkLLLLLlllllNNNNnnnnOOOOOOOOOoooooooooRRRrrrSSSSsssssSTTTttttTUUUUUUUUUUuuuuuuuuuuWwYYYyyyZZZzzz"
@@ -81,7 +81,7 @@ priv fn marker_chars(line: [u8]) -> u64 {
 priv fn link_target_end(text: [u8], from: u64) -> Option<u64> {
     let depth: u64 = 0
     let is_title = false
-    for at in from..std.num.min(text.len(), from + LONGEST_LINK_TARGET) {
+    for at in from..std.num.min(text.len(), from + LONGEST_ADDRESS) {
         let c = text[at]
         let opens_title = c == ' ' && at + 1 < text.len() && text[at + 1] == '"'
         is_title = is_title || opens_title

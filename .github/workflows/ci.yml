@@ -58,8 +58,7 @@ jobs:
         run: |
           blood check
           blood test
-          mkdir -p build
-          blood build kokoro.main -o build/kokoro.blood
+          tools/build.sh
           build/kokoro.blood --version
           tools/check_no_network.sh --without-speaking build/kokoro.blood
 

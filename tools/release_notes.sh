@@ -16,10 +16,10 @@ cat <<NOTES
 Needs a Mac with an M1 or newer and macOS 26 or newer. The weights are a separate download, 173 MB, and stay the same between versions.
 
 \`\`\`sh
+mkdir kokoro.blood && cd kokoro.blood
 curl -fsSL https://github.com/lautalom/kokoro.blood/releases/download/v$version/kokoro.blood-$version-macos-arm64.tar.gz | tar xz
 curl -fLO https://github.com/lautalom/kokoro.blood/releases/download/weights-1/weights.bin
-echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --out hello.wav
-afplay hello.wav
+echo "Hello from kokoro dot blood." | ./kokoro.blood --model weights.bin --voice af_heart --in /dev/stdin --play
 \`\`\`
 
 \`SHA256SUMS.txt\` covers both files. The binary is not notarized. If you download it with a browser, macOS blocks it until you run \`xattr -d com.apple.quarantine kokoro.blood\`.

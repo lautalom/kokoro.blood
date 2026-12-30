@@ -116,6 +116,18 @@ test "released arena space is reused and neighbours merge" {
     assert whole.offset == a.offset && p.top == top
 }
 
+test "a table takes the tightest gap" {
+    let p = Plan.above(0)
+    let wide = p.bytes(100_000)
+    let _ = p.bytes(64)
+    let tight = p.bytes(20_000)
+    let _ = p.bytes(64)
+    let top = p.top
+    p.release(wide)
+    p.release(tight)
+    assert p.bytes(19_000).offset == tight.offset && p.bytes(90_000).offset == wide.offset && p.top == top
+}
+
 test "a barrier is placed exactly where a dispatch depends on an earlier one" {
     let p = Plan.above(0)
     let a = p.bytes(64)

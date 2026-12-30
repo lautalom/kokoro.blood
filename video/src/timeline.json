@@ -13,12 +13,12 @@
   ],
   "lines": [
     { "scene": "voice", "at": 2.5, "voice": "af_heart", "say": "Listen.", "show": "Listen." },
-    { "scene": "voice", "at": 5, "voice": "af_heart", "say": "This voice is a six hundred and thirty-seven kilobyte program.", "show": "This voice is a 637 kilobyte program." },
+    { "scene": "voice", "at": 5, "voice": "af_heart", "say": "This voice is a four hundred and eighty-seven kilobyte program.", "show": "This voice is a 487 kilobyte program." },
     { "scene": "title", "at": 0.75, "voice": "af_heart", "say": "This is kokoro dot blood.", "show": "kokoro.blood" },
     { "scene": "title", "at": 4.5, "voice": "af_heart", "say": "Text to speech for Apple Silicon.", "show": "Text to speech for Apple Silicon" },
     { "scene": "size", "at": 0.75, "voice": "af_heart", "say": "PyTorch needs eight hundred and twenty-seven megabytes.", "show": "PyTorch needs 827 MB." },
-    { "scene": "size", "at": 7, "voice": "af_heart", "say": "This needs less than one.", "show": "This needs less than one." },
-    { "scene": "first", "at": 1, "voice": "af_heart", "say": "Sixty-six milliseconds after launch, it is already talking.", "show": "66 ms after launch, it is already talking." },
+    { "scene": "size", "at": 7, "voice": "af_heart", "say": "This needs half of one.", "show": "This needs half of one." },
+    { "scene": "first", "at": 1, "voice": "af_heart", "say": "Fifty-two milliseconds after launch, it is already talking.", "show": "52 ms after launch, it is already talking." },
     { "scene": "race", "at": 0.75, "voice": "af_heart", "say": "Now, a five minute chapter, in real time.", "show": "A five-minute chapter, in real time." },
     { "scene": "race", "at": 5.5, "voice": "af_heart", "say": "Go.", "show": "Go." },
     { "scene": "race", "at": 8.25, "voice": "af_heart", "say": "Done.", "show": "Done." },
@@ -31,5 +31,5 @@
     { "scene": "end", "at": 1.5, "voice": "af_heart", "say": "Kokoro means heart.", "show": "Kokoro means heart." },
     { "scene": "end", "at": 5, "voice": "af_heart", "say": "This one runs on blood.", "show": "This one runs on blood." }
   ],
-  "race": { "startBeat": 5.75, "oursSeconds": 1.37 }
+  "race": { "startBeat": 5.75, "oursSeconds": 1.35 }
 }

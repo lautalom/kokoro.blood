@@ -1,0 +1,34 @@
+namespace kokoro_speaker
+
+pub struct NoSound { pub code: i32 }
+
+pub extern service Device {
+    fn open(mut handle: u64) -> i32 = "ks_open"
+    fn play(handle: u64, pcm: [u8]) -> i32 = "ks_play"
+    fn finish(handle: u64) -> i32 = "ks_finish"
+    fn close(handle: u64) = "ks_close"
+}
+
+pub linear struct Speaker { priv handle: u64 }
+
+priv fn checked(code: i32) fails { NoSound } {
+    if code != 0 {
+        fail NoSound { code }
+    }
+}
+
+pub fn open() -> Speaker needs { Device } fails { NoSound } {
+    let handle: u64 = 0
+    checked(Device.open(mut handle))?
+    Speaker { handle }
+}
+
+pub fn Speaker.play(s: Speaker, pcm: [u8]) needs { Device } fails { NoSound } {
+    checked(Device.play(s.handle, pcm))?
+}
+
+pub fn Speaker.finish(move s: Speaker) needs { Device } fails { NoSound } {
+    let Speaker { handle } = move s
+    defer Device.close(handle)
+    checked(Device.finish(handle))?
+}

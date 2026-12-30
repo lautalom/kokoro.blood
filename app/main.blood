@@ -20,20 +20,21 @@ priv fn utterances_of(engine: kokoro_engine.Engine, text: str) -> Vec<kokoro_eng
     [kokoro_engine.Utterance { tokens: u.tokens, style_row: u.style_row } for u in move kokoro_text.utterances(text, engine.lexicon()?)?]
 }
 
-priv fn speak(engine: kokoro_engine.Engine, voice: kokoro_engine.Voice, batch: Vec<kokoro_engine.Utterance>, is_first_alone: bool, delivery: Delivery, out: Output) -> Spoken needs { std.sys.Fs, kokoro_engine.gpu.Shim } fails { kokoro_engine.Error, std.sys.IoError } {
-    let wav = wav_header(.None)
+priv fn speak(engine: kokoro_engine.Engine, voice: kokoro_engine.Voice, batch: Vec<kokoro_engine.Utterance>, is_first_alone: bool, delivery: Delivery, out: Sink) -> Spoken needs { std.sys.Fs, kokoro_engine.gpu.Shim, kokoro_speaker.Device } fails { kokoro_engine.Error, std.sys.IoError, kokoro_speaker.NoSound } {
     let samples: u64 = 0
     let first_audio_at: u64 = 0
+    let held: Vec<Vec<u8>> = []
     for window in windows([u.tokens.len() for u in batch], is_first_alone) {
+        let pcm: Vec<u8> = []
         for speech in engine.synthesize(voice, batch[window.from..window.to])? {
-            push_pcm16(mut wav, speech.samples)
+            push_pcm16(mut pcm, speech.samples)
             samples += speech.samples.len()
         }
         if delivery == .Stream {
-            if window.from == 0 { out.start(wav)? } else { out.append(wav)? }
-        }
-        if delivery != .AtEnd {
-            wav.clear()
+            if window.from == 0 { out.start(wav_header(.None))? }
+            out.append(pcm)?
+        } else if delivery == .AtEnd {
+            held.push(pcm)
         }
         if window.from == 0 {
             first_audio_at = std.perf.now_ns()
@@ -41,14 +42,16 @@ priv fn speak(engine: kokoro_engine.Engine, voice: kokoro_engine.Voice, batch: V
     }
     let done_at = std.perf.now_ns()
     if delivery == .AtEnd {
-        let _ = std.slice.copy_bytes(mut wav.slice_mut(0, HEADER_BYTES), wav_header(.Some(samples * BYTES_PER_SAMPLE.to_u64())))
-        out.start(wav)?
+        out.start(wav_header(.Some(samples * BYTES_PER_SAMPLE.to_u64())))?
+        for pcm in held {
+            out.append(pcm)?
+        }
         first_audio_at = std.perf.now_ns()
     }
     Spoken { samples, first_audio_at, done_at }
 }
 
-priv fn run(started_at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, kokoro_engine.gpu.Shim } fails { Usage, NothingToSay, SameFile, kokoro_engine.Error, kokoro_text.BadLexicon, std.sys.IoError, std.Malformed } {
+priv fn run(started_at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, kokoro_engine.gpu.Shim, kokoro_speaker.Device } fails { kokoro_speaker.NoSound, Usage, NothingToSay, SameFile, kokoro_engine.Error, kokoro_text.BadLexicon, std.sys.IoError, std.Malformed } {
     if answer_without_a_job(std.os.args()) is .Some(answer) {
         std.sys.Stdio.write_out("$answer\n")?
         return
@@ -67,26 +70,27 @@ priv fn run(started_at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, kok
     if batch.len() == 0 {
         fail NothingToSay {}
     }
-    let out = open_output(job.out, [source_at(job.model)?, text_source])?
-    defer out.close()?
-    let first = speak(engine, voice, batch, job.is_streamed, if job.is_streamed { .Stream } else { .AtEnd }, out)?
-    if job.is_streamed {
+    let is_streamed = job.is_streamed || job.is_played
+    let out = if job.is_played { Sink.Speakers(kokoro_speaker.open()?) } else { Sink.File(open_output(job.out, [source_at(job.model)?, text_source])?) }
+    defer out.finish()?
+    let first = speak(engine, voice, batch, is_streamed, if is_streamed { .Stream } else { .AtEnd }, out)?
+    if is_streamed {
         out.fix_sizes(first.samples * BYTES_PER_SAMPLE.to_u64())?
     }
     let repeat_ns: u64 = 0
     if job.is_bench {
         let repeat_at = std.perf.now_ns()
-        repeat_ns = speak(engine, voice, utterances_of(engine, text)?, job.is_streamed, .Discard, out)?.done_at - repeat_at
+        repeat_ns = speak(engine, voice, utterances_of(engine, text)?, is_streamed, .Discard, out)?.done_at - repeat_at
     }
     if job.is_bench {
         let report_ns = std.perf.now_ns() - started_at
-        std.sys.Stdio.eprintln("{\"ready_ns\":${ready_at - started_at},\"first_audio_ns\":${first.first_audio_at - started_at},\"report_ns\":$report_ns,\"synth_first_ns\":${first.done_at - ready_at},\"synth_repeat_ns\":$repeat_ns,\"audio_samples\":${first.samples}}")
+        std.sys.Stdio.eprintln("{\"ready_ns\":${ready_at - started_at},\"first_audio_ns\":${first.first_audio_at - started_at},\"report_ns\":$report_ns,\"synth_first_ns\":${first.done_at - ready_at},\"synth_repeat_ns\":$repeat_ns,\"audio_samples\":${first.samples},\"arena_bytes\":${engine.arena_bytes()}}")
     }
 }
 
 pub fn main() -> u8 {
     let started_at = std.perf.now_ns()
-    provide { std.sys.Host, kokoro_engine.gpu.Shim } {
+    provide { std.sys.Host, kokoro_engine.gpu.Shim, kokoro_speaker.Device } {
         try {
             run(started_at)?
             0
@@ -97,6 +101,7 @@ pub fn main() -> u8 {
             std.sys.IoError { path, kind } => complain("$path: ${kind.message()}")
             std.Malformed { at } => complain("the text is not UTF-8: bad byte at offset $at")
             kokoro_text.BadLexicon { at } => complain("the lexicon in the weights file is damaged at byte $at")
+            kokoro_speaker.NoSound { code } => complain("the sound output failed with macOS error $code")
             e => complain(e.message())
         }
     }
